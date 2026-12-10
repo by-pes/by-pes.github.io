@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1796885666|3928171';
+const CACHE_VERSION = '1796886836|15129739';
 /** @type {string} */
 const CACHE_PREFIX = 'Village des math-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
