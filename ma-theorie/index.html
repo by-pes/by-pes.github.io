@@ -250,8 +250,61 @@ body,#status,#introUr{background:radial-gradient(ellipse at 50% 35%,#4169e1 0,#1
 })();
 </script>
 		<script>
-// Le récepteur de l'école attend le consentement Google. Aucun appel externe.
-window.recuVillage=()=> 'inactif';
+// Contrôle du reçu. Seuls des condensats non réversibles sont envoyés au service de l'école.
+(() => {
+ const url = 'https://script.google.com/a/macros/eduge.ch/s/AKfycbxTInmWE8G7xsaXucKdPt5EiF6VXRlyR-wY7rwo_Njld560TmkVWTU6caUOlfflC-VI/exec';
+ let ticket, cadre, limite, aOuvrir;
+ const nettoyer = () => { clearTimeout(limite); if(cadre) cadre.remove(); cadre=null; };
+ const sha = async s => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
+ // Même clé que examiner_() dans Suivi MA-THEORIE.
+ function cle(partie,lot) {
+   const texte = partie.length+':'+partie+':'+lot;
+   let h1=0xdeadbeef,h2=0x41c6ce57;
+   for (let i=0;i<texte.length;i++) {
+     const c=texte.charCodeAt(i);
+     h1=Math.imul(h1^c,2654435761); h2=Math.imul(h2^c,1597334677);
+   }
+   h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+   h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+   return (4294967296*(2097151&h2)+(h1>>>0)).toString(36);
+ }
+ async function verifier(t, groupes){
+   try{
+     const ids=Object.keys(groupes);
+     const d=await Promise.all(ids.map(id=>Promise.all([sha('mt-fichier|'+id),
+       ...groupes[id].map(([p,l])=>sha('mt-lot|'+id+'|'+cle(p,l)))])));
+     const q=JSON.stringify(d);
+     if (!ids.length||ids.length>5||q.length>3900||d.some(x=>x.length<2||x.length>31)) throw Error();
+     const preuve=await sha('mt-recu|'+t.n+'|'+ids.join(',')+'|'+q);
+     if(ticket!==t)return;
+     t.preuve=preuve;
+     aOuvrir=url+'?n='+t.n+'&q='+encodeURIComponent(q);
+     cadre=document.createElement('iframe');
+     cadre.title='Confirmation du suivi scolaire';cadre.hidden=true;
+     cadre.referrerPolicy='no-referrer';
+     cadre.src=aOuvrir;document.body.appendChild(cadre);
+     limite=setTimeout(()=>{if(ticket===t){t.etat='indisponible';nettoyer()}},19000);
+   }catch(_){if(ticket===t){t.etat='indisponible';nettoyer()}}
+ }
+ window.addEventListener('message',e=>{
+   const t=ticket,m=e.data;
+   if(!t||!t.preuve||!m||m.type!=='mt-recu-v1'||m.nonce!==t.n||
+      !/^https:\/\/(?:script\.google\.com|(?:[a-z0-9-]+-)?script\.googleusercontent\.com)$/.test(e.origin))return;
+   if(t.etat==='ok')return;
+   t.etat=m.etat==='ok'&&m.preuve===t.preuve?'ok':m.etat==='attente'?'attente':'indisponible';
+   nettoyer();
+ });
+ window.recuVillage=(ordre,id,groupes)=>{
+   if(ordre==='debut'){
+     nettoyer();aOuvrir=null;
+     ticket={n:id,etat:'lecture'};verifier(ticket,JSON.parse(groupes));
+   }
+   if(!ticket||ticket.n!==id)return '';
+   if(ordre==='ouvrir'&&aOuvrir)window.open(aOuvrir,'_blank');
+   if(ordre==='fin'){nettoyer();ticket=null;aOuvrir=null;return ''}
+   return ticket.etat;
+ };
+})();
 </script>
 <script src="index.js"></script>
 		<script>
