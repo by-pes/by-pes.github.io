@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 	<head>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<meta name="theme-color" content="#153eb6">
 		<title>Village des mathématiques</title>
 		<style>
 html, body, #canvas {
@@ -156,6 +157,29 @@ window.addEventListener('pageshow', function (e) { if (e && e.persisted) { windo
 </script>
 	</head>
 	<body>
+<style>
+body,#status,#introUr{background:radial-gradient(ellipse at 50% 35%,#4169e1 0,#1944c4 41%,#0a2278 90%)}
+#status{gap:clamp(10px,3vh,25px);text-align:center;color:#fff4d6}
+#introUr,#cadreUr,#emblemeUr{display:none;position:fixed;inset:0;pointer-events:none}
+#introUr,#cadreUr{z-index:12}
+#cadreUr,#status:after{content:"";position:fixed;inset:clamp(6px,1.5vw,20px);border:1px solid #e9c58373;border-radius:7px;pointer-events:none}
+#emblemeUr{inset:auto;z-index:13;align-items:center;justify-content:center}
+.embleme{display:block;position:relative;width:min(93vw,91vh,930px);aspect-ratio:1320/800;filter:drop-shadow(0 14px 14px #030d4980)}
+.embleme img{display:block;width:100%;height:auto}
+.bulle-bd{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.bulle-bd text{font:italic 900 76px "Comic Sans MS","Trebuchet MS",sans-serif;fill:#101e30;stroke:#101e30;stroke-width:1.8;stroke-linejoin:round}
+#emblemeUr .embleme{width:100%;height:100%}
+#emblemeUr.intro .embleme{animation:apparitionUr .65s cubic-bezier(.12,.74,.32,1) both}
+@keyframes apparitionUr{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){#emblemeUr.intro .embleme{animation:none}}
+#status .titre{font:normal clamp(1.55rem,min(6.4vw,6.4vh),3.6rem)/1.09 Georgia,serif;letter-spacing:-.032em;max-width:92vw}
+#status-progress{position:static;width:min(75%,370px);height:12px;accent-color:#ffd47c}
+#status-notice{max-height:80vh;overflow:auto}
+#status:has(#status-notice[style*="block"]) .embleme,#status:has(#status-notice[style*="block"]) .titre{display:none}
+</style>
+<div id="introUr" aria-hidden="true"></div>
+<div id="emblemeUr" aria-hidden="true"></div>
+<div id="cadreUr" aria-hidden="true"></div>
 		<canvas id="canvas">
 			Your browser does not support the canvas tag.
 		</canvas>
@@ -165,11 +189,64 @@ window.addEventListener('pageshow', function (e) { if (e && e.persisted) { windo
 		</noscript>
 
 		<div id="status">
-			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
-			<progress id="status-progress"></progress>
+			<div class="embleme">
+<img src="ma-theorie-ur.svg" width="1320" height="800" alt="MA-THÉORIE par P.-E. S.">
+<svg class="bulle-bd" viewBox="0 0 1320 800" xmlns="http://www.w3.org/2000/svg">
+  <g stroke="#101e30" stroke-linejoin="round" stroke-width="10">
+    <path d="M970 202 Q946 256 809 321 Q953 293 1037 225 C1151 245 1303 193 1301 116 C1299 45 1198 17 1096 29 C987 38 904 78 908 141 Q909 176 970 202Z" fill="#101e30" transform="translate(1 9)"/>
+    <path d="M970 202 Q946 256 809 321 Q953 293 1037 225 C1151 245 1303 193 1301 116 C1299 45 1198 17 1096 29 C987 38 904 78 908 141 Q909 176 970 202Z" fill="#fffdf1"/>
+  </g>
+  <text transform="rotate(-8 1104 126)" x="1104" y="151" text-anchor="middle" textLength="320" lengthAdjust="spacingAndGlyphs">hahaha !!!</text>
+</svg>
+</div>
+			<div class="titre">Village des mathématiques</div>
+			<progress id="status-progress" aria-label="Chargement du village"></progress>
 			<div id="status-notice"></div>
 		</div>
 
+		<script>
+(() => {
+  // Calque purement visuel. Le bouton actif et tous les messages restent dans Godot.
+  const position = document.getElementById('emblemeUr');
+  const cadre = document.getElementById('cadreUr');
+  const fond = document.getElementById('introUr');
+  const logo = document.querySelector('#status .embleme').cloneNode(true);
+  const image = logo.querySelector('img');
+  position.appendChild(logo);
+  function placer(rect) {
+    if (!rect) {
+      position.style.display = cadre.style.display = 'none';
+      return;
+    }
+    const [centre, haut, largeur, hauteur, margeHaut, margeBas] = rect;
+    const canvas = document.getElementById('canvas').getBoundingClientRect();
+    const largeurPx = Math.min(largeur * canvas.width, hauteur * canvas.height * 1.65,1180);
+    const hauteurPx = largeurPx / 1.65;
+    const vide = (hauteur * canvas.height - hauteurPx) / 2;
+    const coupe = fraction => Math.max(0, hauteur * canvas.height * fraction - vide);
+    Object.assign(position.style, {
+      display:'flex', width:largeurPx+'px', height:hauteurPx+'px',
+      left:(canvas.left + centre * canvas.width - largeurPx / 2)+'px',
+      top:(canvas.top + haut * canvas.height + vide)+'px',
+      clipPath:margeHaut || margeBas ? 'inset('+coupe(margeHaut)+'px 0 '+coupe(margeBas)+'px 0)' : 'none'
+    });
+    cadre.style.display = 'block';
+  }
+  let dernier;
+  function afficher() {
+    const pret = image.complete && image.naturalWidth > 0;
+    const intro = dernier === 'intro';
+    fond.style.display = intro && pret ? 'block' : 'none';
+    position.classList.toggle('intro', intro);
+    placer(pret ? (intro ? [.5,.04,.95,.92,0,0] : dernier) : null);
+    return pret;
+  }
+  window.entreeVillageUr = actif => { dernier = actif ? 'intro' : null; afficher(); };
+  window.emblemeAccueil = rect => { dernier = rect; return afficher(); };
+  image.addEventListener('load', afficher);
+  window.addEventListener('resize', () => requestAnimationFrame(afficher));
+})();
+</script>
 		<script src="index.js"></script>
 		<script>
 const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":37034504,"index.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
@@ -260,16 +337,38 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 	} else {
 		setStatusMode('progress');
-		engine.startGame({
-			'onProgress': function (current, total) {
-				if (current > 0 && total > 0) {
-					statusProgress.value = current;
-					statusProgress.max = total;
-				} else {
-					statusProgress.removeAttribute('value');
-					statusProgress.removeAttribute('max');
+		// L'original reste la base. Seule la table de ressources de la copie en mémoire
+		// pointe vers les nouvelles illustrations et les scripts de présentation.
+		const visuels = {"fichiers":[{"nom":"index.pck","taille":37034504,"empreinte":"a739b0f3bac8691af93bdfdf0f809025bdacb5b5ee67cadf605893c1449e8e4c"},{"nom":"village-ur-1-26f2ddc00a5f.bin","taille":15000000,"empreinte":"26f2ddc00a5fb72ed7bc53d0501b4bfee5113dc8284ea7de5633e5b1cd579d42"},{"nom":"village-ur-2-e6205ef6ab17.bin","taille":14266552,"empreinte":"e6205ef6ab17cffe66c7584c2f6f92f0b47f913283a819c224d257e3f4425030"}],"fin":66235184,"taille":66301056};
+		async function ouvrirVillage() {
+			let copie;
+			try {
+				copie = new Uint8Array(visuels.taille);
+				let position = 0;
+				for (const fichier of visuels.fichiers) {
+					const r = await fetch(fichier.nom);
+					if(!r.ok) throw new Error(fichier.nom);
+					const contenu = new Uint8Array(await r.arrayBuffer());
+					if(contenu.length !== fichier.taille) throw new Error(fichier.nom);
+					const empreinte = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',contenu)),n=>n.toString(16).padStart(2,'0')).join('');
+					if(empreinte !== fichier.empreinte) throw new Error(fichier.nom);
+					copie.set(contenu, position);
+					position += contenu.length;
+					statusProgress.max = visuels.taille + 10000000;
+					statusProgress.value = position;
 				}
-			},
+				if(position !== visuels.taille) throw new Error('Chargement incomplet');
+				// Le paquet est inférieur à 4 Gio. Les 32 bits supérieurs valent déjà zéro.
+				new DataView(copie.buffer).setUint32(32,visuels.fin,true);
+			} catch (err) {
+				console.warn("Habillage indisponible, démarrage du jeu original.", err);
+				copie = 'index.pck';
+			}
+			await engine.preloadFile(copie,'index.pck');
+		}
+		Promise.all([engine.init('index'),ouvrirVillage()]).then(() => {
+			statusProgress.value = statusProgress.max;
+			return engine.start({args:['--main-pack','index.pck']});
 		}).then(() => {
 			setStatusMode('hidden');
 		}, displayFailureNotice);
