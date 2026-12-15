@@ -172,6 +172,8 @@ body,#status,#introUr{background:radial-gradient(ellipse at 50% 35%,#4169e1 0,#1
 #emblemeUr.intro .embleme{animation:apparitionUr .65s cubic-bezier(.12,.74,.32,1) both}
 @keyframes apparitionUr{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
 @media(prefers-reduced-motion:reduce){#emblemeUr.intro .embleme{animation:none}}
+#status .titre small{display:block;color:#e0eaff;font:500 clamp(.8rem,1.65vh,1.03rem)/1.32 system-ui,sans-serif;letter-spacing:.01em;margin-top:.45rem}
+@media(max-height:530px){#status .titre small{display:none}}
 #status .titre{font:normal clamp(1.55rem,min(6.4vw,6.4vh),3.6rem)/1.09 Georgia,serif;letter-spacing:-.032em;max-width:92vw}
 #status-progress{position:static;width:min(75%,370px);height:12px;accent-color:#ffd47c}
 #status-notice{max-height:80vh;overflow:auto}
@@ -199,7 +201,7 @@ body,#status,#introUr{background:radial-gradient(ellipse at 50% 35%,#4169e1 0,#1
   <text transform="rotate(-8 1104 126)" x="1104" y="151" text-anchor="middle" textLength="320" lengthAdjust="spacingAndGlyphs">hahaha !!!</text>
 </svg>
 </div>
-			<div class="titre">Village des mathématiques</div>
+			<div class="titre">Village des mathématiques<small>Mise à jour du 15.12.2026</small></div>
 			<progress id="status-progress" aria-label="Chargement du village"></progress>
 			<div id="status-notice"></div>
 		</div>
@@ -339,7 +341,7 @@ const engine = new Engine(GODOT_CONFIG);
 		setStatusMode('progress');
 		// L'original reste la base. Seule la table de ressources de la copie en mémoire
 		// pointe vers les nouvelles illustrations et les scripts de présentation.
-		const visuels = {"fichiers":[{"nom":"index.pck","taille":37034504,"empreinte":"a739b0f3bac8691af93bdfdf0f809025bdacb5b5ee67cadf605893c1449e8e4c"},{"nom":"village-ur-1-882d2f0fd08d.bin","taille":15000000,"empreinte":"882d2f0fd08dc54015c12a5ce0124ebcc1b17485224d760ebea6bbf9ad70c42a"},{"nom":"village-ur-2-c87ea56ffbe9.bin","taille":14266632,"empreinte":"c87ea56ffbe90a5bc31002ee2c8685522f6d931d48ecd6b55c6570fc453105aa"}],"fin":66235264,"taille":66301136};
+		const visuels = {"fichiers":[{"nom":"index.pck","taille":37034504,"empreinte":"a739b0f3bac8691af93bdfdf0f809025bdacb5b5ee67cadf605893c1449e8e4c"},{"nom":"village-ur-1-882d2f0fd08d.bin","taille":15000000,"empreinte":"882d2f0fd08dc54015c12a5ce0124ebcc1b17485224d760ebea6bbf9ad70c42a"},{"nom":"village-ur-2-c87ea56ffbe9.bin","taille":14266632,"empreinte":"c87ea56ffbe90a5bc31002ee2c8685522f6d931d48ecd6b55c6570fc453105aa"},{"nom":"village-ur-3-2ba35ae5b1c8.bin","taille":1180256,"empreinte":"2ba35ae5b1c8cee71535f5169761eaf2cc0689d0e6ceab12a0041ffb49277493"}],"fin":67415520,"taille":67481392};
 		async function ouvrirVillage() {
 			let copie;
 			try {
