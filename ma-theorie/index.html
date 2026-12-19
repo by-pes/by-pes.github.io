@@ -202,7 +202,7 @@ body,#status,#introUr{background:radial-gradient(ellipse at 50% 35%,#4169e1 0,#1
   <text transform="rotate(-8 1104 126)" x="1104" y="151" text-anchor="middle" textLength="320" lengthAdjust="spacingAndGlyphs">hahaha !!!</text>
 </svg>
 </div>
-			<div class="titre">Village des mathématiques<small>Mise à jour du 19.12.2026</small></div>
+			<div class="titre">Village des mathématiques<small>Mise à jour du 19.12.2026 · R2</small></div>
 			<progress id="status-progress" aria-label="Chargement du village"></progress>
 			<div id="status-notice"></div>
 		</div>
@@ -403,7 +403,7 @@ const engine = new Engine(GODOT_CONFIG);
 		setStatusMode('progress');
 		// L'original reste la base. Seule la table de ressources de la copie en mémoire
 		// pointe vers les nouvelles illustrations et les scripts de présentation.
-		const visuels = {"fichiers":[{"nom":"index.pck","taille":37034504,"empreinte":"a739b0f3bac8691af93bdfdf0f809025bdacb5b5ee67cadf605893c1449e8e4c"},{"nom":"village-ur-1-882d2f0fd08d.bin","taille":15000000,"empreinte":"882d2f0fd08dc54015c12a5ce0124ebcc1b17485224d760ebea6bbf9ad70c42a"},{"nom":"village-ur-2-c87ea56ffbe9.bin","taille":14266632,"empreinte":"c87ea56ffbe90a5bc31002ee2c8685522f6d931d48ecd6b55c6570fc453105aa"},{"nom":"village-ur-3-e7b2a1167d55.bin","taille":1398144,"empreinte":"e7b2a1167d55d2bef75495e31b2974b379fd5dda55ad3707418cbdacd6fb764c"},{"nom":"village-ur-4-51d4733f57d9.bin","taille":187680,"empreinte":"51d4733f57d92ab801f577dcfa2937afe46752f231f57c742ad1b12d11f8dfb6"},{"nom":"village-ur-5-07974312d590.bin","taille":2250032,"empreinte":"07974312d59047003583d36e62722fd816606ba13069a9cf1c203edb6d33bb38"}],"fin":70059360,"taille":70136992};
+		const visuels = {"fichiers":[{"nom":"index.pck","taille":37034504,"empreinte":"a739b0f3bac8691af93bdfdf0f809025bdacb5b5ee67cadf605893c1449e8e4c"},{"nom":"village-ur-1-882d2f0fd08d.bin","taille":15000000,"empreinte":"882d2f0fd08dc54015c12a5ce0124ebcc1b17485224d760ebea6bbf9ad70c42a"},{"nom":"village-ur-2-c87ea56ffbe9.bin","taille":14266632,"empreinte":"c87ea56ffbe90a5bc31002ee2c8685522f6d931d48ecd6b55c6570fc453105aa"},{"nom":"village-ur-3-e7b2a1167d55.bin","taille":1398144,"empreinte":"e7b2a1167d55d2bef75495e31b2974b379fd5dda55ad3707418cbdacd6fb764c"},{"nom":"village-ur-4-51d4733f57d9.bin","taille":187680,"empreinte":"51d4733f57d92ab801f577dcfa2937afe46752f231f57c742ad1b12d11f8dfb6"},{"nom":"village-ur-5-07974312d590.bin","taille":2250032,"empreinte":"07974312d59047003583d36e62722fd816606ba13069a9cf1c203edb6d33bb38"},{"nom":"village-ur-6-cc7f518a2158.bin","taille":120424,"empreinte":"cc7f518a2158e0de8e3b0cb188e04c7c45246c241c4e51b63fb34ffbe638bfd3"}],"fin":70179936,"taille":70257416};
 		async function ouvrirVillage() {
 			let copie;
 			try {
@@ -425,8 +425,7 @@ const engine = new Engine(GODOT_CONFIG);
 				// Le paquet est inférieur à 4 Gio. Les 32 bits supérieurs valent déjà zéro.
 				new DataView(copie.buffer).setUint32(32,visuels.fin,true);
 			} catch (err) {
-				console.warn("Habillage indisponible, démarrage du jeu original.", err);
-				copie = 'index.pck';
+				throw new Error("Chargement incomplet. Vérifiez votre connexion et rechargez la page.");
 			}
 			// Godot utilise le paramètre comme clé dans fileSizes. Un Uint8Array
 			// y deviendrait une chaîne décimale de plusieurs centaines de Mo.

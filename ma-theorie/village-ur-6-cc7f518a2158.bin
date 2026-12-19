@@ -1,0 +1,1124 @@
+extends RefCounted
+## La progression est relue dans les maisons de la partie, jamais dans la date
+## des figurines. L'ordre dans chaque sÃ©rie est stable sur tous les appareils.
+const Collection=preload("res://scripts/moteur/collection_avent.gd")
+const NOMS={"chapeau":["Bonnet","Bonnet brodÃ©","Bonnet scintillant"],"haut":["Pull","Veste de NoÃ«l"],"bas":["Pantalon","Pantalon brodÃ©"],"chaussures":["Chaussures","Bottes de NoÃ«l"]}
+
+static func date()->Dictionary:
+	return Time.get_datetime_dict_from_unix_time(int(Time.get_unix_time_from_system())+3600)
+
+static func nombre(mondes:Array,etat:Dictionary)->int:
+	var finis:={}
+	for m in mondes:
+		if not m.get("actif",false):continue
+		for v in m.get("villages",[]):
+			for code in v.get("batiments",[]):
+				if etat.get(code,{}).get("termine",false):finis[code]=true
+	return finis.size()
+
+static func maisons()->int:
+	return nombre(Donnees.mondes,Etat.batiments)
+
+static func ordre(f:String)->Array:
+	var reste:=["haut","bas","chaussures"]
+	reste.sort_custom(func(a,b):return (f+"/tenue/"+a).sha256_text()<(f+"/tenue/"+b).sha256_text())
+	return ["chapeau"]+reste
+
+static func anciens(f:String,c:ConfigFile)->Dictionary:
+	var acquis:={}
+	if c==null:return acquis
+	var n:=0
+	for j in [16,17]:
+		if is_same(c.get_value("2026",str(j),false),true):n+=1
+	var pieces:=["chapeau","haut","bas"]
+	pieces.sort_custom(func(a,b):return (f+"/noel/"+a).sha256_text()<(f+"/noel/"+b).sha256_text())
+	for k in pieces.slice(0,n):
+		acquis[k]=2
+		if k=="bas":acquis["chaussures"]=2
+	return acquis
+
+static func paliers(f:String,nb:int,c:ConfigFile=null)->Dictionary:
+	var recu:=anciens(f,c)
+	var suite:=ordre(f)
+	for i in mini(nb,9):
+		var k:String=suite[i%4]
+		recu[k]=maxi(recu.get(k,0),1+floori(i/4.))
+	return recu
+
+const ORDRE_REPRISE := ["chapeau","haut","bas","chaussures"]
+
+static func disponibles()->int:
+	var recus := 0
+	for i in 9:
+		if int(Etat.circuit.get("reprise_noel",0)) & (1<<i):recus+=1
+	return maxi(0,clampi(maisons()-8,1,9)-recus)
+
+static func choisir_piece(k:String)->bool:
+	if not Etat.circuit.has("reprise_noel") or not k in ORDRE_REPRISE or disponibles()==0:return false
+	var rang:int=inventaire().get(k,0)
+	if rang>=NOMS[k].size():return false
+	var bit:=ORDRE_REPRISE.find(k)+4*rang
+	Etat.circuit.reprise_noel=int(Etat.circuit.reprise_noel)|(1<<bit)
+	Etat.sauver()
+	return true
+
+static func inventaire()->Dictionary:
+	if Etat.circuit.has("reprise_noel"):
+		var recu:={}
+		for i in 9:
+			if int(Etat.circuit.reprise_noel)&(1<<i):
+				recu[ORDRE_REPRISE[i%4]]=1+floori(i/4.0)
+		return recu
+	var f:=Collection.profil()
+	return paliers(f,maisons(),Collection.lire(f))
+
+static func gagnes()->Array:
+	return inventaire().keys()
+
+static func suivant(f:String,nb:int,c:ConfigFile)->String:
+	var a:=paliers(f,nb,c)
+	var suite:=ordre(f)
+	for i in range(nb,9):
+		var k:String=suite[i%4]
+		var rang:=floori(i/4.)
+		if a.get(k,0)<=rang:
+			return "Prochain cadeau Ã  %d maison%s Â· %s"%[i+1,"s" if i else "",NOMS[k][rang]]
+	return "Tenue complÃ¨te Â· Bonnet scintillant dÃ©bloquÃ© !"
+
+static func aujourd_hui()->int:
+	var d:=date()
+	return d.year*10000+d.month*100+d.day
+
+# Le premier niveau peut Ãªtre n'importe quel village actif. Le code en cours
+# est exclu pour reconstituer la situation juste avant la rÃ©ussite.
+static func niveaux(code:String,mondes:Array,etat:Dictionary)->Dictionary:
+	var avant:=false
+	var termine:=false
+	for m in mondes:
+		if not m.get("actif",false):continue
+		for v in m.get("villages",[]):
+			var codes:Array=v.get("batiments",[])
+			if codes.is_empty() or not codes.all(func(k):return etat.get(k,{}).get("termine",false)):continue
+			if code in codes:termine=true
+			else:avant=true
+	return {"avant":avant,"premier":termine and not avant}
+
+static func marques(code:String,mondes:Array,etat:Dictionary)->Array:
+	if not etat.get(code,{}).get("termine",false):return []
+	var connu:=false
+	for m in mondes:
+		if not m.get("actif",false):continue
+		for v in m.get("villages",[]):
+			if code in v.get("batiments",[]):connu=true
+	if not connu:return []
+	var n:=niveaux(code,mondes,etat)
+	var liste:=["r26_c"+("hiver26/"+code).sha256_text().left(12)]
+	if n.premier:liste.append("r26_p")
+	if n.avant:liste.append("r26_n")
+	return liste
+
+static func annonce(code:String)->String:
+	var n:=maisons()
+	if not Etat.batiments.get(code,{}).get("termine",false):return ""
+	var f:=Collection.profil()
+	var gagne:=Collection.inscrire(f,aujourd_hui(),marques(code,Donnees.mondes,Etat.batiments))
+	var libelle:=""
+	if Etat.circuit.has("reprise_noel"):
+		if n>9 and n<=17:libelle="Un vÃªtement de NoÃ«l Ã  choisir dans Mes objets"
+	elif n>=1 and n<=9:
+		var c:=Collection.lire(f)
+		var k:String=ordre(f)[(n-1)%4]
+		var actuel:int=paliers(f,n,c).get(k,0)
+		if paliers(f,n-1,c).get(k,0)<actuel:libelle=NOMS[k][actuel-1]
+	if gagne:
+		libelle="Rudolph"+(" et "+libelle.to_lower() if libelle!="" else "")
+		var lieu=Etat.get_tree().current_scene
+		if is_instance_valid(lieu) and lieu.has_method("_accueillir_compagnon"):
+			lieu.call_deferred("_accueillir_compagnon")
+	return libelle
+
+static func defi(f:String)->String:
+	var b:=Collection.bilan(Collection.lire(f),aujourd_hui())
+	var objectif:="Terminez votre premier niveau."
+	if niveaux("",Donnees.mondes,Etat.batiments).avant:
+		objectif="Terminez 5 compÃ©tences supplÃ©mentaires (%d/5)."%mini(b.progres,5)
+	return "Rudolph Â· jusquâ€™au 31 dÃ©cembre inclus\n"+objectif+"\nOu connectez-vous 5 jours diffÃ©rents (%d/5) et terminez une compÃ©tence (%d/1) pendant le dÃ©fi."%[mini(b.jours,5),mini(b.progres,1)]
+
+static func chemin()->String:
+	var f:=Collection.profil()
+	return "" if f=="" else f.get_basename()+"_apparence.cfg"
+
+static func choix()->ConfigFile:
+	var c:=ConfigFile.new()
+	var f:=chemin()
+	if f!="" and FileAccess.file_exists(f):c.load(f)
+	return c
+
+static func changer(cle:String,valeur)->bool:
+	if chemin()=="":return false
+	var c:=choix()
+	c.set_value("apparence",cle,valeur)
+	return c.save(chemin())==OK
+
+static func variante(c:ConfigFile,k:String,maximum:int)->int:
+	var v=c.get_value("apparence",k,false)
+	if is_same(v,true):return maximum
+	if v is int and v>0:return mini(v,maximum)
+	return 0
+
+static func portes()->Array:
+	var c:=choix()
+	var recu:=inventaire()
+	var resultat:=[]
+	for k in recu:
+		var n:=variante(c,k,recu[k])
+		if n==0:continue
+		resultat.append(k)
+		if n==1:resultat.append("simple_"+k)
+		if k=="chapeau" and n==3:resultat.append("scintille")
+	return resultat
+
+static func renne()->bool:
+	var d:=aujourd_hui()
+	return d>=Collection.DEBUT and d<=Collection.FIN and Collection.bilan(Collection.lire(Collection.profil()),d).gagne
+
+static func animal(pref:String,possible:bool,oiseau:bool)->String:
+	if pref=="masque":return pref
+	if pref=="oiseau" and oiseau:return pref
+	if possible:return "rudolph"
+	return "oiseau" if oiseau else "aucun"
+
+static func actuel()->String:
+	return animal(str(choix().get_value("apparence","compagnon","auto")),renne(),Compagnon.gagne())
+
+static func bouton(lieu,boite)->void:
+	var b:=Button.new()
+	b.name="MesCompagnons"
+	b.text="Compagnons et tenue de NoÃ«l" if date().month==12 or Etat.circuit.has("reprise_noel") or not gagnes().is_empty() else "Mes compagnons"
+	boite.add_child(b)
+	b.pressed.connect(func():
+		if lieu._fermer_fenetre.is_valid():lieu._fermer_fenetre.call()
+		ouvrir(lieu))
+
+static func texte(parent:Control,t:String,gras:=false)->Label:
+	var l:=Label.new()
+	l.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	l.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	l.text=t
+	if gras:
+		l.add_theme_color_override("font_color",Color("8c2035"))
+		l.add_theme_font_override("font",Monde3D.POLICE_GRAS)
+	parent.add_child(l)
+	return l
+
+static func ligne(parent:Control)->HFlowContainer:
+	var h:=HFlowContainer.new()
+	h.alignment=FlowContainer.ALIGNMENT_CENTER
+	h.add_theme_constant_override("h_separation",10)
+	h.add_theme_constant_override("v_separation",8)
+	parent.add_child(h)
+	return h
+
+static func option(h:Control,id:String,t:String,actif:bool,bloque:bool)->Button:
+	var b:=Button.new()
+	b.name=id
+	b.text=t
+	b.disabled=bloque
+	b.custom_minimum_size=Vector2(144,54)
+	if actif:b.theme_type_variation="BoutonPrincipal"
+	h.add_child(b)
+	return b
+
+static func ouvrir(lieu)->void:
+	var box:=VBoxContainer.new()
+	box.add_theme_constant_override("separation",12)
+	var f:=Collection.profil()
+	var hiver:bool=date().month==12
+	var r:=renne()
+	var o:=Compagnon.gagne()
+	var actuel_id:=actuel()
+	var obtenus:=inventaire()
+	var noms:={"rudolph":"Rudolph","oiseau":"Oiseau","masque":"MasquÃ©","aucun":"Ã€ dÃ©bloquer"}
+	texte(box,"Compagnon  Â·  "+noms[actuel_id],true)
+	var animaux:=ligne(box)
+	var erreur:=Label.new()
+	var action:=func(cle,valeur):
+		if cle=="cadeau":
+			if f=="" or f!=Collection.profil() or not choisir_piece(valeur):return
+			cle=valeur
+			valeur=inventaire()[cle]
+		if f=="" or f!=Collection.profil() or not changer(cle,valeur):
+			erreur.text="Choix non enregistrÃ©. VÃ©rifiez votre profil."
+			erreur.show()
+			return
+		if cle!="compagnon":lieu.personnage.appliquer_objets()
+		lieu._accueillir_compagnon()
+		lieu._fermer_fenetre.call()
+		ouvrir(lieu)
+	for id in ["rudolph","oiseau","masque"]:
+		if id=="rudolph" and not hiver:continue
+		var interdit:bool=(id=="rudolph" and not r) or (id=="oiseau" and not o) or (id=="masque" and not (o or r))
+		var b:=option(animaux,id,"Masquer" if id=="masque" else noms[id],id==actuel_id,interdit)
+		b.pressed.connect(action.bind("compagnon",id))
+	if hiver and not r and aujourd_hui()<=Collection.FIN:texte(box,defi(f))
+	if not o:texte(box,"RÃ©ussissez tout le grand test du village sans faute pour gagner lâ€™oiseau.")
+	if hiver or Etat.circuit.has("reprise_noel") or not obtenus.is_empty():
+		box.add_child(HSeparator.new())
+		var nb:=maisons()
+		if Etat.circuit.has("reprise_noel"):
+			texte(box,"Tenue du PÃ¨re NoÃ«l",true)
+			if disponibles()>0:
+				texte(box,"Choisis un vÃªtement. Chaque nouvelle maison terminÃ©e donne un choix supplÃ©mentaire.")
+				var cadeaux:=ligne(box)
+				for k in ORDRE_REPRISE:
+					var rang:int=obtenus.get(k,0)
+					if rang<NOMS[k].size():
+						var cadeau:=option(cadeaux,"Choix"+k,NOMS[k][rang],false,false)
+						cadeau.pressed.connect(action.bind("cadeau",k))
+			elif nb<17:texte(box,"Prochain vÃªtement Ã  %d maisons terminÃ©es."%[nb+1])
+			else:texte(box,"Tu as dÃ©bloquÃ© toute la tenue !")
+		else:
+			texte(box,"Tenue du PÃ¨re NoÃ«l  Â·  %d / 9 maisons"%mini(nb,9),true)
+			texte(box,suivant(f,nb,Collection.lire(f)))
+		var choix_actuel:=choix()
+		for k in NOMS:
+			var maxi_k:int=obtenus.get(k,0)
+			if maxi_k==0:continue
+			var h:=ligne(box)
+			var choisi:=variante(choix_actuel,k,maxi_k)
+			for i in range(1,maxi_k+1):
+				var b:=option(h,k+str(i),NOMS[k][i-1],i==choisi,false)
+				b.add_theme_font_size_override("font_size",maxi(17,int(Reglages.valeur("taille_police"))-4))
+				b.pressed.connect(action.bind(k,0 if choisi==i else i))
+		if not obtenus.is_empty():texte(box,"Touchez une piÃ¨ce pour la porter. Touchez-la Ã  nouveau pour la retirer.")
+	erreur.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	erreur.hide()
+	box.add_child(erreur)
+	lieu.fenetre("Compagnons et tenue",box,"Fermer",Callable(),790.)
+ ## Code de sauvegarde (VERSION DE TEST, demandÃ© par l'enseignant le 04.12.2026).
+##
+## Â« Sauvegarder Â» donne un code court que l'Ã©lÃ¨ve recopie ; sur l'Ã©cran d'accueil,
+## Â« Reprendre avec un code Â» remet le jeu lÃ  oÃ¹ il en Ã©tait, mÃªme sur un autre appareil.
+## Le code change Ã  chaque fois (une partie tirÃ©e au hasard brouille le reste),
+## et une somme de contrÃ´le repÃ¨re une faute de frappe.
+##
+## Contenu : personnage, vidÃ©o d'entrÃ©e vue ; pour chaque bÃ¢timent commencÃ© du monde
+## Nombres et opÃ©rations : terminÃ© ou non, objet reÃ§u, et sinon QUELLES questions sont rÃ©ussies ;
+## objets portÃ©s (peuple, raretÃ©) ; piÃ¨ces dÃ©pensÃ©es au stand du forgeron (version 4 du code) ; objet
+## achetÃ© au stand ou gagnÃ© (version 5). Un ancien code se lit toujours : version 3 = 0 piÃ¨ce dÃ©pensÃ©e,
+## versions 3 et 4 = aucun objet marquÃ© Â« achetÃ© Â».
+## RÃ¨gle : dÃ¨s qu'on ajoute ou change un bit, on change le numÃ©ro de version (3 bits : jusqu'Ã  7), sinon
+## un ancien code peut Ãªtre relu de travers.
+## Version 6 (05.12.2026) : aprÃ¨s les piÃ¨ces viennent des Â« supplÃ©ments Â», des blocs qui disent leur type et
+## leur longueur. Une nouveautÃ© s'ajoute dÃ©sormais comme un nouveau TYPE de bloc, sans changer le numÃ©ro de
+## version : un jeu plus ancien saute les blocs qu'il ne connaÃ®t pas. Premier bloc : Â« partie d'essai de
+## l'enseignant Â» (CodeEssai).
+## DeuxiÃ¨me monde (08.12.2026, Â« AlgÃ¨bre Â») : tout ce qui est fait dans un monde ajoutÃ© aprÃ¨s le premier tient
+## dans deux blocs Ã  lui (BLOCS_DES_MONDES) : ses maisons, leurs coffres et son circuit ; son grand test. Le
+## dÃ©but du code ne change pas : un code d'avant se lit comme avant, et un Ã©lÃ¨ve qui n'a rien fait dans ce
+## monde garde un code de la mÃªme longueur.
+## Ce code n'est pas protÃ©gÃ© contre la triche : il servira seulement pendant les tests,
+## avant la sauvegarde sur le serveur de l'Ã©cole (Phase 7).
+##
+## Alphabet Â« Crockford Â» : pas de I, L, O ni U (on ne confond pas 1/I/L ni 0/O).
+## Ã€ la saisie, les minuscules, les espaces et les tirets sont acceptÃ©s ; O compte pour 0, I et L pour 1.
+class_name CodeSauvegarde
+extends RefCounted
+
+const ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+const VERSION := 6
+const VERSIONS_LUES := [3, 4, 5, 6]  # un ancien code reste valable
+const BITS_TYPE_BLOC := 4      # version 6, supplÃ©ments : 15 types de blocs possibles
+const BITS_TAILLE_BLOC := 9    # longueur d'un bloc : jusqu'Ã  511 bits
+static var blocs_refuses := 0  # blocs laissÃ©s de cÃ´tÃ© par Â« creer Â» (type ou longueur impossibles) : doit rester Ã  0
+const BLOC_ESSAI := 1          # partie d'essai de l'enseignant (bloc vide : sa prÃ©sence suffit)
+const BLOC_GRAND_TEST := 2     # grand test : pour chaque compÃ©tence du monde, passÃ©e ? puis tout juste ? et bonnes rÃ©ponses
+const BITS_JUSTES_TEST := 4    # bonnes rÃ©ponses au grand test : jusqu'Ã  15
+const BLOC_GARDE_ROBE := 3     # objets rangÃ©s : pour chaque emplacement, combien (2 bits), puis peuple, raretÃ©, achetÃ©
+const BLOC_GEMMES := 4         # coffres ouverts (un bit par bÃ¢timent), puis le circuit : piste, Ã©clairage, buggy, courses faites, chantier vu, sÃ©rie, boucle
+const BITS_COURSES := 4        # courses faites au circuit : jusqu'Ã  15
+const BITS_SERIE := 3          # courses Ã  la suite depuis la derniÃ¨re maison finie : jusqu'Ã  7 (Gemmes.SERIE_MAX)
+const BITS_BOUCLE := 2         # laquelle des quatre affiches revient (la suite des affiches finie)
+const BITS_PSEUDO := 4         # changements de pseudo dÃ©jÃ  faits : jusqu'Ã  15 (ChangementPseudo.MAX), ajoutÃ©s le 12.12.2026
+## Les mondes ajoutÃ©s aprÃ¨s le premier : le type du bloc de leurs maisons (vidÃ©o d'entrÃ©e vue ; pour chaque
+## maison : commencÃ©e ? ; pour chaque maison commencÃ©e : finie, objet reÃ§u et coffre ouvert, ou sinon QUELLES
+## questions sont rÃ©ussies ; puis le circuit de ce monde : piste, Ã©clairage, chantier vu, premier buggy achetÃ©
+## dans ce monde) et le type du bloc de leur grand test (comme BLOC_GRAND_TEST).
+## Un nouveau monde : deux nouveaux types ici (il en reste jusqu'Ã  15), sans toucher aux autres.
+const BLOCS_DES_MONDES := {"Alg": {"maisons": 5, "grand_test": 6}}
+## Les emplacements ajoutÃ©s aprÃ¨s les huit premiers (Objets.EMPLACEMENTS_EN_PLUS : la ceinture, 08.12.2026). Pour
+## chacun : un objet en place ? (puis peuple, achetÃ©, raretÃ© s'il n'est pas achetÃ©, portÃ©) ; combien d'objets rangÃ©s
+## (2 bits), puis pour chacun peuple, achetÃ©, raretÃ© s'il n'est pas achetÃ©. Le bloc n'est Ã©crit que si l'Ã©lÃ¨ve a un
+## de ces objets : sinon son code garde la mÃªme longueur. Un code d'avant n'a pas ce bloc : pas de ceinture.
+const BLOC_EN_PLUS := 7
+# Reprise avec un premier cadeau, puis un cadeau par maison supplÃ©mentaire.
+# Les anciens codes ne contiennent pas ce bloc et gardent leurs rÃ¨gles.
+const BLOC_REPRISE_NOEL := 8
+const BITS_PIECES_V4 := 13     # version 4 : piÃ¨ces dÃ©pensÃ©es jusqu'Ã  8191
+const BITS_PIECES := 16        # depuis la version 5 : jusqu'Ã  65535 (Pieces.gagnees ne dÃ©passe jamais ce nombre)
+const MONDE := "NbrOp"
+const BITS_SEL := 5            # 32 variantes : le code change Ã  chaque sauvegarde
+const BITS_QUESTIONS := 5      # numÃ©ro de question jusqu'Ã  31
+const BITS_CONTROLE := 16      # CRC-16 : repÃ¨re presque toutes les fautes de frappe
+const TETE := 3 + BITS_SEL
+
+
+## Liste fixe des bÃ¢timents d'un monde (ordre des codes) : le code en dÃ©pend. Sans prÃ©cision : le premier
+## monde, celui du dÃ©but du code.
+static func _codes(monde := MONDE) -> Array:
+	var l := []
+	for c in Donnees.competences.values():
+		if c["abrev"] == monde:
+			l.append(c["code"])
+	l.sort()
+	return l
+
+
+static func _ids(code: String) -> Array:
+	return Donnees.questions_existantes(code).get("questions", []).map(func(q): return q["id"])
+
+
+## NumÃ©ro d'une question d'aprÃ¨s son identifiant (Â« NbrOp05-Q7 Â» â†’ 7), pas d'aprÃ¨s sa place
+## dans le fichier : ajouter ou dÃ©placer une question ne dÃ©cale pas les codes dÃ©jÃ  donnÃ©s.
+static func numero(id: String) -> int:
+	var m := RegEx.create_from_string("-Q(\\d+)$").search(id)   # Â« Q3b Â», Â« Q3-2 Â» : refusÃ©s (0)
+	return int(m.get_string(1)) if m else 0
+
+
+## Identifiants indexÃ©s par numÃ©ro de question.
+static func _par_numero(code: String) -> Dictionary:
+	var r := {}
+	for id in _ids(code):
+		r[numero(id)] = id
+	return r
+
+
+static func _ecrire(bits: Array, valeur: int, n: int) -> void:
+	for i in range(n - 1, -1, -1):
+		bits.append((valeur >> i) & 1)
+
+
+static func _lire(bits: Array, pos: Array, n: int) -> int:
+	var v := 0
+	for i in n:
+		if pos[0] >= bits.size():
+			return -1
+		v = (v << 1) | int(bits[pos[0]])
+		pos[0] += 1
+	return v
+
+
+## CRC-16 (CCITT) calculÃ© bit par bit.
+static func _controle(bits: Array) -> int:
+	var crc := 0xFFFF
+	for b in bits:
+		var haut := ((crc >> 15) & 1) ^ int(b)
+		crc = (crc << 1) & 0xFFFF
+		if haut == 1:
+			crc ^= 0x1021
+	return crc
+
+
+## Brouille (ou dÃ©brouille : mÃªme opÃ©ration) les bits avec une suite tirÃ©e du sel.
+static func _brouiller(bits: Array, sel: int) -> void:
+	var x := (sel * 2654435761 + 12345) & 0x7fffffff
+	for i in bits.size():
+		x = (x * 1103515245 + 12345) & 0x7fffffff
+		bits[i] = int(bits[i]) ^ ((x >> 16) & 1)
+
+
+## Fabrique le code de l'Ã©tat actuel (groupes de 4 caractÃ¨res).
+## Â« version Â» : seulement pour les tests (fabriquer un code d'une ancienne version : 3 sans les piÃ¨ces,
+## 4 sans la marque Â« achetÃ© Â», 5 sans les supplÃ©ments). Â« blocs_en_plus Â» : seulement pour les tests
+## (un bloc d'un type que ce jeu ne connaÃ®t pas encore).
+static func creer(sel := -1, version := VERSION, blocs_en_plus: Array = []) -> String:
+	if sel < 0:   # jamais deux fois de suite le mÃªme code
+		var n := 1 << BITS_SEL
+		var dernier: int = Etat.dernier_sel   # gardÃ© dans la sauvegarde : vrai aussi aprÃ¨s un redÃ©marrage
+		sel = randi() % n if dernier < 0 or dernier >= n else (dernier + 1 + randi() % (n - 1)) % n
+		Etat.dernier_sel = sel
+	var corps := []
+	_ecrire(corps, 1 if Etat.avatar == "masculin" else 0, 1)
+	_ecrire(corps, 1 if Etat.videos_vues.get(MONDE, false) else 0, 1)
+	var codes := _codes()
+	var commences := []
+	for c in codes:
+		var e: Dictionary = Etat.batiments.get(c, {})
+		var oui: bool = int(e.get("cases", 0)) > 0 or e.get("termine", false)
+		_ecrire(corps, 1 if oui else 0, 1)
+		if oui:
+			commences.append(c)
+	for c in commences:
+		_ecrire_batiment(corps, c, false)
+	var peuples := Objets.peuples().map(func(p): return p["id"])
+	for emp in Objets.ORDRE_EMPLACEMENTS:
+		var o: Dictionary = Etat.objets.get(emp, {})
+		if o.is_empty():
+			_ecrire(corps, 0, 1)
+		else:
+			_ecrire(corps, 1, 1)
+			_ecrire(corps, maxi(0, peuples.find(o.get("peuple", ""))), 2)
+			_ecrire(corps, maxi(0, Objets.RARETES.find(o.get("rarete", ""))), 2)
+			if version >= 5:
+				_ecrire(corps, 1 if o.get("achete", false) == true else 0, 1)
+	if version >= 4:
+		var bits_pieces := BITS_PIECES if version >= 5 else BITS_PIECES_V4
+		_ecrire(corps, clampi(Etat.pieces_depensees, 0, (1 << bits_pieces) - 1), bits_pieces)
+	if version >= 6:
+		for bloc in _supplements() + blocs_en_plus:
+			var contenu: Array = bloc[1]
+			# un bloc qui ne tient pas dans son en-tÃªte abÃ®merait tout le code : il est laissÃ© de cÃ´tÃ©
+			if int(bloc[0]) < 1 or int(bloc[0]) >= (1 << BITS_TYPE_BLOC) or contenu.size() >= (1 << BITS_TAILLE_BLOC):
+				blocs_refuses += 1
+				continue
+			_ecrire(corps, 1, 1)
+			_ecrire(corps, int(bloc[0]), BITS_TYPE_BLOC)
+			_ecrire(corps, contenu.size(), BITS_TAILLE_BLOC)
+			corps.append_array(contenu)
+		_ecrire(corps, 0, 1)   # fin des supplÃ©ments
+	var bits := []
+	_ecrire(bits, version, 3)
+	_ecrire(bits, sel, BITS_SEL)
+	bits.append_array(corps)
+	var controle := _controle(bits)
+	_brouiller(corps, sel)
+	var final := []
+	_ecrire(final, version, 3)
+	_ecrire(final, sel, BITS_SEL)
+	final.append_array(corps)
+	_ecrire(final, controle, BITS_CONTROLE)
+	while final.size() % 5 != 0:
+		final.append(0)
+	var texte := ""
+	for i in range(0, final.size(), 5):
+		var v := 0
+		for k in 5:
+			v = (v << 1) | int(final[i + k])
+		texte += ALPHABET[v]
+	return grouper(texte)
+
+
+## Un bÃ¢timent commencÃ© : fini (puis : objet reÃ§u ?) ou non (puis : quelles questions sont rÃ©ussies).
+## Â« avec_coffre Â» (blocs des mondes ajoutÃ©s) : aprÃ¨s Â« objet reÃ§u Â», un bit dit si son coffre est ouvert.
+static func _ecrire_batiment(bits: Array, code: String, avec_coffre: bool) -> void:
+	var e: Dictionary = Etat.batiments[code]
+	if e.get("termine", false):
+		_ecrire(bits, 1, 1)
+		_ecrire(bits, 1 if e.has("objet") else 0, 1)
+		if avec_coffre:
+			_ecrire(bits, 1 if Etat.coffres.get(code, false) == true else 0, 1)
+		return
+	_ecrire(bits, 0, 1)
+	# k = plus grand numÃ©ro de question rÃ©ussie ; puis un bit pour chaque question 1â€¦k-1
+	var nums := {}
+	for id in e.get("reussies", []):
+		var q := numero(str(id))
+		if q > 0 and q < (1 << BITS_QUESTIONS):
+			nums[q] = true
+	var k: int = nums.keys().max() if not nums.is_empty() else 0
+	_ecrire(bits, k, BITS_QUESTIONS)
+	for q in range(1, k):
+		_ecrire(bits, 1 if nums.has(q) else 0, 1)
+
+
+## Lit un bÃ¢timent commencÃ© : {"termine": true, "objet": â€¦, "coffre": â€¦} ou {"termine": false, "numeros": [â€¦]} ;
+## {} si les bits manquent.
+static func _lire_batiment(bits: Array, p: Array, avec_coffre: bool) -> Dictionary:
+	var termine := _lire(bits, p, 1)
+	if termine < 0:
+		return {}
+	if termine == 1:
+		var objet := _lire(bits, p, 1)
+		var coffre := _lire(bits, p, 1) if avec_coffre else 0
+		if objet < 0 or coffre < 0:
+			return {}
+		return {"termine": true, "objet": objet == 1, "coffre": coffre == 1}
+	var k := _lire(bits, p, BITS_QUESTIONS)
+	if k < 0:
+		return {}
+	var nums := []
+	for q in range(1, k):
+		var b := _lire(bits, p, 1)
+		if b < 0:
+			return {}
+		if b == 1:
+			nums.append(q)
+	if k > 0:
+		nums.append(k)
+	return {"termine": false, "numeros": nums}
+
+
+## L'Ã©lÃ¨ve a-t-il fait quelque chose dans ce monde (ajoutÃ© aprÃ¨s le premier) ? Une maison commencÃ©e, un coffre
+## ouvert, un achat pour son circuit. PROPOSITION : la vidÃ©o d'entrÃ©e regardÃ©e seule ne compte pas (le code
+## garde sa longueur ; sur un autre appareil, la vidÃ©o d'entrÃ©e de ce monde se remontre une fois).
+static func _monde_commence(monde: String) -> bool:
+	for c in _codes(monde):
+		var e: Dictionary = Etat.batiments.get(c, {})
+		if int(e.get("cases", 0)) > 0 or e.get("termine", false) or Etat.coffres.get(c, false) == true:
+			return true
+	for nom in Gemmes.PAR_CIRCUIT:
+		if Etat.circuit.get(Gemmes.nom_du_circuit(nom, monde), false) == true:
+			return true
+	return Etat.circuit.get("buggy", false) == true and Gemmes.monde_du_buggy() == monde
+
+
+## Le bloc des maisons d'un monde ajoutÃ© aprÃ¨s le premier (voir BLOCS_DES_MONDES).
+static func _bloc_du_monde(monde: String) -> Array:
+	var bits := []
+	_ecrire(bits, 1 if Etat.videos_vues.get(monde, false) else 0, 1)
+	var commences := []
+	for c in _codes(monde):
+		var e: Dictionary = Etat.batiments.get(c, {})
+		var oui: bool = int(e.get("cases", 0)) > 0 or e.get("termine", false)
+		_ecrire(bits, 1 if oui else 0, 1)
+		if oui:
+			commences.append(c)
+	for c in commences:
+		_ecrire_batiment(bits, c, true)
+	for nom in Gemmes.PAR_CIRCUIT:
+		_ecrire(bits, 1 if Etat.circuit.get(Gemmes.nom_du_circuit(nom, monde), false) == true else 0, 1)
+	_ecrire(bits, 1 if Etat.circuit.get("buggy", false) == true and Gemmes.monde_du_buggy() == monde else 0, 1)
+	return bits
+
+
+## Lit le bloc des maisons d'un monde : {"video": vrai ou faux, "lus": {code -> bÃ¢timent lu}, "circuit": {â€¦}}.
+## Un bloc abÃ®mÃ© ou trop court donne ce qui a pu Ãªtre lu.
+static func _lire_bloc_du_monde(bits: Array, monde: String) -> Dictionary:
+	var r := {"video": false, "lus": {}, "circuit": {}}
+	var p := [0]
+	r["video"] = _lire(bits, p, 1) == 1
+	var commences := []
+	for c in _codes(monde):
+		var oui := _lire(bits, p, 1)
+		if oui < 0:
+			return r
+		if oui == 1:
+			commences.append(c)
+	for c in commences:
+		var b := _lire_batiment(bits, p, true)
+		if b.is_empty():
+			return r
+		r["lus"][c] = b
+	for nom in Gemmes.PAR_CIRCUIT:
+		if _lire(bits, p, 1) == 1:
+			r["circuit"][Gemmes.nom_du_circuit(nom, monde)] = true
+	if _lire(bits, p, 1) == 1:
+		r["circuit"]["buggy_monde"] = monde
+	return r
+
+
+## Bloc du grand test : {code -> {justes, total, parfait}} (Â« total Â» = le nombre de questions du test aujourd'hui).
+## Un bloc abÃ®mÃ© ou trop court donne ce qui a pu Ãªtre lu.
+static func _lire_grand_test(bits: Array, monde := MONDE) -> Dictionary:
+	var r := {}
+	var p := [0]
+	for c in _codes(monde):
+		var passee := _lire(bits, p, 1)
+		if passee <= 0:
+			if passee < 0:
+				break
+			continue
+		var parfait := _lire(bits, p, 1)
+		if parfait < 0:
+			break
+		var total := GrandTest.questions(c).size()
+		var justes := total   # Â« tout juste Â» : le nombre de bonnes rÃ©ponses n'est pas Ã©crit dans le code
+		if parfait == 0:
+			justes = _lire(bits, p, BITS_JUSTES_TEST)
+			if justes < 0:
+				break
+		r[c] = {"justes": mini(justes, total), "total": total, "parfait": parfait == 1}
+	return r
+
+
+## Version 6 : les supplÃ©ments de la partie actuelle, des blocs [type, bits].
+static func _supplements() -> Array:
+	var l := []
+	if Etat.circuit.has("reprise_noel"):
+		var choix_noel := []
+		_ecrire(choix_noel, int(Etat.circuit.reprise_noel), 9)
+		l.append([BLOC_REPRISE_NOEL, choix_noel])
+	if Etat.essai:
+		l.append([BLOC_ESSAI, []])
+	var codes := _codes()
+	if codes.any(func(c): return Etat.grand_test.has(c)):
+		l.append([BLOC_GRAND_TEST, _bloc_grand_test(codes)])
+	if Objets.ORDRE_EMPLACEMENTS.any(func(e): return GardeRobe.nombre(e) > 0):
+		var peuples := Objets.peuples().map(func(p): return p["id"])
+		var bits := []
+		for emp in Objets.ORDRE_EMPLACEMENTS:
+			var ranges := GardeRobe.ranges(emp).slice(0, GardeRobe.MAX_PAR_EMPLACEMENT)
+			_ecrire(bits, ranges.size(), 2)
+			for o in ranges:
+				var achete: bool = o.get("achete", false) == true
+				_ecrire(bits, maxi(0, peuples.find(o.get("peuple", ""))), 2)
+				_ecrire(bits, 1 if achete else 0, 1)
+				if not achete:   # code plus court : un objet achetÃ© est toujours de raretÃ© standard
+					_ecrire(bits, maxi(0, Objets.RARETES.find(o.get("rarete", ""))), 2)
+		l.append([BLOC_GARDE_ROBE, bits])
+	# (le premier circuit, et ce qui est commun aux circuits : le premier buggy, les courses, la sÃ©rie, la boucle)
+	if (codes.any(func(c): return Etat.coffres.get(c, false) == true) or int(Etat.circuit.get("courses", 0)) > 0
+			or Gemmes.ACHATS.any(func(achat): return Etat.circuit.get(achat, false) == true) or ChangementPseudo.faits() > 0):
+		var bits := []
+		for c in codes:
+			_ecrire(bits, 1 if Etat.coffres.get(c, false) == true else 0, 1)
+		for achat in Gemmes.ACHATS:
+			_ecrire(bits, 1 if Etat.circuit.get(achat, false) == true else 0, 1)
+		_ecrire(bits, clampi(int(Etat.circuit.get("courses", 0)), 0, (1 << BITS_COURSES) - 1), BITS_COURSES)
+		_ecrire(bits, 1 if Etat.circuit.get("chantier_vu", false) == true else 0, 1)   # le chantier de la piste ne se rejoue pas
+		# ajoutÃ©s le 08.12.2026 (courses Ã  la suite) : un jeu plus ancien s'arrÃªte avant, un code plus ancien n'a pas ces bits
+		_ecrire(bits, clampi(Gemmes.serie(), 0, (1 << BITS_SERIE) - 1), BITS_SERIE)
+		_ecrire(bits, clampi(Gemmes.boucle(), 0, (1 << BITS_BOUCLE) - 1), BITS_BOUCLE)
+		# ajoutÃ©s le 12.12.2026 (changement de pseudo) : seulement s'il y en a eu un ; un code plus ancien n'a pas ces bits
+		if ChangementPseudo.faits() > 0:
+			_ecrire(bits, ChangementPseudo.faits(), BITS_PSEUDO)
+		l.append([BLOC_GEMMES, bits])
+	# les mondes ajoutÃ©s aprÃ¨s le premier : seulement si l'Ã©lÃ¨ve y a fait quelque chose
+	for monde in BLOCS_DES_MONDES:
+		var codes_du_monde := _codes(monde)
+		if _monde_commence(monde):
+			l.append([int(BLOCS_DES_MONDES[monde]["maisons"]), _bloc_du_monde(monde)])
+		if codes_du_monde.any(func(c): return Etat.grand_test.has(c)):
+			l.append([int(BLOCS_DES_MONDES[monde]["grand_test"]), _bloc_grand_test(codes_du_monde)])
+	# les emplacements ajoutÃ©s aprÃ¨s les huit premiers (la ceinture) : seulement si l'Ã©lÃ¨ve en a un objet
+	if Objets.EMPLACEMENTS_EN_PLUS.any(func(e): return Etat.objets.has(e) or GardeRobe.nombre(e) > 0):
+		l.append([BLOC_EN_PLUS, _bloc_en_plus()])
+	return l
+
+
+## Le bloc des emplacements ajoutÃ©s aprÃ¨s les huit premiers (voir BLOC_EN_PLUS).
+static func _bloc_en_plus() -> Array:
+	var peuples := Objets.peuples().map(func(p): return p["id"])
+	var bits := []
+	var ecrire_objet := func(o: Dictionary) -> void:
+		var achete: bool = o.get("achete", false) == true
+		_ecrire(bits, maxi(0, peuples.find(o.get("peuple", ""))), 2)
+		_ecrire(bits, 1 if achete else 0, 1)
+		if not achete:   # code plus court : un objet achetÃ© est toujours de raretÃ© standard
+			_ecrire(bits, maxi(0, Objets.RARETES.find(o.get("rarete", ""))), 2)
+	for emp in Objets.EMPLACEMENTS_EN_PLUS:
+		var o: Dictionary = Etat.objets.get(emp, {})
+		_ecrire(bits, 0 if o.is_empty() else 1, 1)
+		if not o.is_empty():
+			ecrire_objet.call(o)
+			_ecrire(bits, 1 if o.get("porte", true) else 0, 1)
+		var ranges := GardeRobe.ranges(emp).slice(0, GardeRobe.MAX_PAR_EMPLACEMENT)
+		_ecrire(bits, ranges.size(), 2)
+		for objet_range in ranges:
+			ecrire_objet.call(objet_range)
+	return bits
+
+
+## Lit ce bloc : {"objets": {emplacement -> objet en place}, "garde_robe": {emplacement -> [objets rangÃ©s]}}.
+## Un bloc abÃ®mÃ© ou trop court donne ce qui a pu Ãªtre lu.
+static func _lire_en_plus(bits: Array) -> Dictionary:
+	var r := {"objets": {}, "garde_robe": {}}
+	var p := [0]
+	var peuples := Objets.peuples().map(func(x): return x["id"])
+	var lire_objet := func() -> Dictionary:
+		var ip := _lire(bits, p, 2)
+		var achete := _lire(bits, p, 1)
+		var ir := 0 if achete == 1 else _lire(bits, p, 2)
+		if ip < 0 or ir < 0 or achete < 0 or ip >= peuples.size() or ir >= Objets.RARETES.size():
+			return {}
+		var o := {"peuple": peuples[ip], "rarete": Objets.RARETES[ir], "origine": "code de sauvegarde"}
+		if achete == 1:
+			o["achete"] = true
+		return o
+	for emp in Objets.EMPLACEMENTS_EN_PLUS:
+		var present := _lire(bits, p, 1)
+		if present < 0:
+			break
+		if present == 1:
+			var o: Dictionary = lire_objet.call()
+			var porte := _lire(bits, p, 1)
+			if o.is_empty() or porte < 0:
+				return r
+			if porte == 0:
+				o["porte"] = false
+			r["objets"][emp] = o
+		var combien := _lire(bits, p, 2)
+		if combien < 0:
+			break
+		var l := []
+		for k in combien:
+			var o: Dictionary = lire_objet.call()
+			if o.is_empty():
+				return r
+			o["porte"] = false
+			l.append(o)
+		if not l.is_empty():
+			r["garde_robe"][emp] = l
+	return r
+
+
+## Le bloc du grand test pour ces compÃ©tences : passÃ©e ? puis tout juste ? et sinon les bonnes rÃ©ponses.
+static func _bloc_grand_test(codes: Array) -> Array:
+	var bits := []
+	for c in codes:
+		var t: Dictionary = Etat.grand_test.get(c, {})
+		_ecrire(bits, 0 if t.is_empty() else 1, 1)
+		if not t.is_empty():
+			var parfait: bool = t.get("parfait", false) == true
+			_ecrire(bits, 1 if parfait else 0, 1)
+			if not parfait:   # code plus court : avec Â« tout juste Â», le nombre de justes est celui des questions
+				_ecrire(bits, clampi(int(t.get("justes", 0)), 0, (1 << BITS_JUSTES_TEST) - 1), BITS_JUSTES_TEST)
+	return bits
+
+
+## Bloc des gemmes : {"coffres": {code -> true}, "circuit": {...}}. Un bloc abÃ®mÃ© ou trop court donne ce qui a pu Ãªtre lu.
+static func _lire_gemmes(bits: Array) -> Dictionary:
+	var r := {"coffres": {}, "circuit": {}}
+	var p := [0]
+	for c in _codes():
+		var ouvert := _lire(bits, p, 1)
+		if ouvert < 0:
+			return r
+		if ouvert == 1:
+			r["coffres"][c] = true
+	for achat in Gemmes.ACHATS:
+		var fait := _lire(bits, p, 1)
+		if fait < 0:
+			return r
+		if fait == 1:
+			r["circuit"][achat] = true
+	var courses := _lire(bits, p, BITS_COURSES)
+	if courses > 0:
+		r["circuit"]["courses"] = courses
+	if _lire(bits, p, 1) == 1:   # absent d'un code plus ancien : le chantier sera montrÃ© une fois
+		r["circuit"]["chantier_vu"] = true
+	var serie := _lire(bits, p, BITS_SERIE)   # absente d'un code plus ancien : la sÃ©rie repart de zÃ©ro
+	if serie > 0:
+		r["circuit"]["serie"] = serie
+	var boucle := _lire(bits, p, BITS_BOUCLE)
+	if boucle > 0:
+		r["circuit"]["boucle"] = boucle
+	var pseudo := _lire(bits, p, BITS_PSEUDO)   # absent d'un code plus ancien : aucun changement de pseudo fait
+	if pseudo > 0:
+		r["circuit"][ChangementPseudo.CLE] = pseudo
+	return r
+
+
+## Bloc de la garde-robe : {emplacement -> [objets rangÃ©s]}. Un bloc abÃ®mÃ© ou trop court donne ce qui a pu Ãªtre lu.
+static func _lire_garde_robe(bits: Array) -> Dictionary:
+	var r := {}
+	var p := [0]
+	var peuples := Objets.peuples().map(func(x): return x["id"])
+	for emp in Objets.ORDRE_EMPLACEMENTS:
+		var combien := _lire(bits, p, 2)
+		if combien < 0:
+			break
+		var l := []
+		for k in combien:
+			var ip := _lire(bits, p, 2)
+			var achete := _lire(bits, p, 1)
+			var ir := 0 if achete == 1 else _lire(bits, p, 2)
+			if ip < 0 or ir < 0 or achete < 0 or ip >= peuples.size() or ir >= Objets.RARETES.size():
+				return r
+			var o := {"peuple": peuples[ip], "rarete": Objets.RARETES[ir], "origine": "code de sauvegarde", "porte": false}
+			if achete == 1:
+				o["achete"] = true
+			l.append(o)
+		if not l.is_empty():
+			r[emp] = l
+	return r
+
+
+static func grouper(texte: String) -> String:
+	var groupes := []
+	for i in range(0, texte.length(), 4):
+		groupes.append(texte.substr(i, 4))
+	return " ".join(groupes)
+
+
+## Nettoie ce que l'Ã©lÃ¨ve a tapÃ© : majuscules, O/I/L, et tout ce qui n'est ni lettre ni chiffre disparaÃ®t.
+static func nettoyer(code: String) -> String:
+	var t := code.to_upper().replace("O", "0").replace("I", "1").replace("L", "1")
+	var r := ""
+	for ch in t:
+		if (ch >= "0" and ch <= "9") or (ch >= "A" and ch <= "Z"):
+			r += ch
+	return r
+
+
+## Lit un code. Renvoie {} si le code est faux, sinon les donnÃ©es Ã  remettre dans Etat.
+static func lire(code: String) -> Dictionary:
+	var t := nettoyer(code)
+	if t.length() < 4 or t.length() > 400:
+		return {}
+	var bits := []
+	for ch in t:
+		var v := ALPHABET.find(ch)
+		if v < 0:
+			return {}
+		_ecrire(bits, v, 5)
+	var pos := [0]
+	var version := _lire(bits, pos, 3)
+	if not version in VERSIONS_LUES:
+		return {}
+	var sel := _lire(bits, pos, BITS_SEL)
+	# le corps a une longueur variable : on le dÃ©brouille entiÃ¨rement, puis on le lit
+	var reste := bits.slice(TETE)
+	_brouiller(reste, sel)
+	var p := [0]
+	var avatar := _lire(reste, p, 1)
+	var video := _lire(reste, p, 1)
+	var codes := _codes()
+	var commences := []
+	for c in codes:
+		var oui := _lire(reste, p, 1)
+		if oui < 0:
+			return {}
+		if oui == 1:
+			commences.append(c)
+	var lus := {}          # code -> {termine, objet} ou {reussies: [indices]}
+	for c in commences:
+		var b := _lire_batiment(reste, p, false)
+		if b.is_empty():
+			return {}
+		lus[c] = b
+	var peuples := Objets.peuples().map(func(x): return x["id"])
+	var objets := {}
+	for emp in Objets.ORDRE_EMPLACEMENTS:
+		var present := _lire(reste, p, 1)
+		if present < 0:
+			return {}
+		if present == 1:
+			var ip := _lire(reste, p, 2)
+			var ir := _lire(reste, p, 2)
+			if ip < 0 or ir < 0 or ip >= peuples.size() or ir >= Objets.RARETES.size():
+				return {}
+			objets[emp] = {"peuple": peuples[ip], "rarete": Objets.RARETES[ir], "origine": "code de sauvegarde"}
+			if version >= 5:
+				var achete := _lire(reste, p, 1)
+				if achete < 0:
+					return {}
+				if achete == 1:
+					objets[emp]["achete"] = true
+	var pieces := 0
+	if version >= 4:
+		pieces = _lire(reste, p, BITS_PIECES if version >= 5 else BITS_PIECES_V4)
+		if pieces < 0:
+			return {}
+	var supplements := {}   # type -> bits ; un type inconnu (jeu plus rÃ©cent) est simplement sautÃ©
+	while version >= 6:
+		var encore := _lire(reste, p, 1)
+		if encore < 0:
+			return {}
+		if encore == 0:
+			break
+		var type := _lire(reste, p, BITS_TYPE_BLOC)
+		var taille := _lire(reste, p, BITS_TAILLE_BLOC)
+		if type < 0 or taille < 0 or p[0] + taille > reste.size():
+			return {}
+		supplements[type] = reste.slice(p[0], p[0] + taille)
+		p[0] += taille
+	# somme de contrÃ´le : calculÃ©e sur la version, le sel et le corps lisible
+	var lu := []
+	_ecrire(lu, version, 3)
+	_ecrire(lu, sel, BITS_SEL)
+	lu.append_array(reste.slice(0, p[0]))
+	var debut: int = TETE + p[0]
+	var controle_bits := bits.slice(debut, debut + BITS_CONTROLE)
+	if controle_bits.size() < BITS_CONTROLE:
+		return {}
+	# longueur exacte : pas de caractÃ¨re en trop, remplissage Ã  zÃ©ro
+	var fin: int = debut + BITS_CONTROLE
+	if bits.size() - fin >= 5 or bits.slice(fin).has(1):
+		return {}
+	var controle := 0
+	for b in controle_bits:
+		controle = (controle << 1) | int(b)
+	if controle != _controle(lu):
+		return {}
+	# le code est juste : on reconstruit l'Ã©tat avec les questions prÃ©sentes aujourd'hui
+	var r := {"avatar": "masculin" if avatar == 1 else "feminin", "videos_vues": {},
+		"batiments": {}, "objets": objets, "pieces_depensees": pieces, "essai": supplements.has(BLOC_ESSAI),
+		"grand_test": _lire_grand_test(supplements.get(BLOC_GRAND_TEST, [])),
+		"garde_robe": _lire_garde_robe(supplements.get(BLOC_GARDE_ROBE, []))}
+	var en_plus := _lire_en_plus(supplements.get(BLOC_EN_PLUS, []))   # (la ceinture)
+	r["objets"].merge(en_plus["objets"])
+	r["garde_robe"].merge(en_plus["garde_robe"])
+	var gemmes := _lire_gemmes(supplements.get(BLOC_GEMMES, []))
+	r["coffres"] = gemmes["coffres"]
+	r["circuit"] = gemmes["circuit"]
+	if supplements.has(BLOC_REPRISE_NOEL) and supplements[BLOC_REPRISE_NOEL].size() == 9:
+		r["circuit"]["reprise_noel"] = _lire(supplements[BLOC_REPRISE_NOEL], [0], 9)
+	if video == 1:
+		r["videos_vues"][MONDE] = true
+	# les mondes ajoutÃ©s aprÃ¨s le premier : leurs maisons, leurs coffres, leur circuit, leur grand test
+	for monde in BLOCS_DES_MONDES:
+		var du_monde := _lire_bloc_du_monde(supplements.get(int(BLOCS_DES_MONDES[monde]["maisons"]), []), monde)
+		if du_monde["video"]:
+			r["videos_vues"][monde] = true
+		for c in du_monde["lus"]:
+			lus[c] = du_monde["lus"][c]
+			if du_monde["lus"][c].get("coffre", false) == true:
+				r["coffres"][c] = true
+		r["circuit"].merge(du_monde["circuit"])
+		r["grand_test"].merge(_lire_grand_test(supplements.get(int(BLOCS_DES_MONDES[monde]["grand_test"]), []), monde))
+	if r["circuit"].has("buggy_monde") and r["circuit"].get("buggy", false) != true:
+		r["circuit"].erase("buggy_monde")   # le monde d'un achat qui n'est pas dans ce code
+	for c in lus:
+		var ids := _ids(c)
+		var l: Dictionary = lus[c]
+		var e := {}
+		if l["termine"]:
+			e = {"cases": ids.size(), "termine": true, "reussies": ids.duplicate()}
+			if l["objet"]:
+				e["objet"] = Objets.emplacement_pour(c)
+		else:
+			var par_numero := _par_numero(c)
+			var reussies := []
+			for q in l["numeros"]:
+				if par_numero.has(q):
+					reussies.append(par_numero[q])
+			e = {"cases": reussies.size(), "termine": false, "reussies": reussies}
+		r["batiments"][c] = e
+	for c in r["coffres"].keys():   # un coffre n'existe que dans une maison finie
+		if not r["batiments"].get(c, {}).get("termine", false):
+			r["coffres"].erase(c)
+	if r["circuit"].has("serie"):   # la sÃ©rie se compte depuis les maisons finies de ce code (voir Gemmes.serie)
+		var finies := 0
+		for c in r["batiments"]:
+			if r["batiments"][c].get("termine", false) == true:
+				finies += 1
+		r["circuit"]["serie_maisons"] = finies
+	return r
+
+
+## Remet la partie dans l'Ã©tat du code. Renvoie false si le code est faux.
+## L'ancienne partie est d'abord copiÃ©e (Etat.garder_copie).
+static func reprendre(code: String, pseudo := "") -> bool:
+	var r := lire(code)
+	if r.is_empty():
+		return false
+	if Etat.partie_commencee():
+		Etat.garder_copie()
+	# mÃªme appareil et mÃªme Ã©lÃ¨ve (mÃªme personnage et mÃªme pseudo) : on garde le journal des rÃ©ponses
+	# (il compte les erreurs pour les paliers vidÃ©o) ; un autre Ã©lÃ¨ve ne reÃ§oit jamais celui-ci
+	var meme_eleve: bool = r["avatar"] == Etat.avatar and (pseudo == "" or pseudo == Etat.pseudo)
+	for c in (r["batiments"] if meme_eleve else {}):
+		if Etat.batiments.has(c) and Etat.batiments[c].has("journal"):
+			r["batiments"][c]["journal"] = Etat.batiments[c]["journal"]
+	# courses Ã  la suite : la sÃ©rie et les maisons finies de la partie que ce code va remplacer
+	var serie_avant := Gemmes.serie() if meme_eleve else 0
+	var maisons_avant := Gemmes.maisons_finies() if meme_eleve else 0
+	Etat.avatar = r["avatar"]
+	Etat.videos_vues = r["videos_vues"]
+	Etat.batiments = r["batiments"]
+	Etat.objets = r["objets"]
+	Etat.pieces_depensees = int(r.get("pieces_depensees", 0))
+	Etat.essai = r.get("essai", false) == true
+	Etat.grand_test = r.get("grand_test", {})
+	Etat.garde_robe = r.get("garde_robe", {})
+	Etat.coffres = r.get("coffres", {})
+	Etat.circuit = r.get("circuit", {})
+	# le mÃªme Ã©lÃ¨ve, sur le mÃªme appareil, retape un code notÃ© avant ses courses, sans maison finie de plus : il
+	# garde sa sÃ©rie (sinon ce code lui rendrait ses courses tranquilles sans retourner faire des compÃ©tences)
+	if serie_avant > int(Etat.circuit.get("serie", 0)) and Etat.circuit.get("buggy", false) == true and Gemmes.maisons_finies() <= maisons_avant:
+		Etat.circuit["serie"] = serie_avant
+	if Etat.circuit.has("serie"):   # les courses Ã  la suite se comptent depuis les maisons finies de cette partie
+		Etat.circuit["serie_maisons"] = Gemmes.maisons_finies()
+	Gemmes.oublier_les_buggys()   # les buggys de cette partie ne sont pas Â« nouveaux Â» (l'Ã©lÃ¨ve d'avant en avait peut-Ãªtre moins)
+	Etat.essai_buggy = false   # une partie reprise par son code est celle d'un Ã©lÃ¨ve : l'essai du buggy n'y est pas
+	Etat.avant_essai_buggy = {}
+	Etat.grand_test_en_cours = {}
+	# le compagnon repart de zÃ©ro : sur un appareil partagÃ©, l'Ã©lÃ¨ve suivant ne doit hÃ©riter ni des repas du
+	# prÃ©cÃ©dent, ni de son message d'arrivÃ©e dÃ©jÃ  lu (c'est lui qui explique les sauts)
+	Etat.compagnon = {}
+	if pseudo != "":
+		Etat.pseudo = pseudo
+	# compte de l'Ã©cole : une partie reprise par son code, sans Ãªtre connectÃ©, n'est plus celle du compte qui
+	# Ã©tait liÃ© Ã  cet appareil (ordinateur partagÃ© : elle ne doit pas remplacer la partie d'un autre Ã©lÃ¨ve)
+	if not SauvegardeCompte.liee():
+		Etat.compte = {}
+	Etat.sauver()
+	return true
+          P   .godot/exported/133200997/export-19c04cffc130a147b492bed724a75689-circuit.scn   0‚"    ³      */Õ?¡{KRi@½F®©    T   .godot/exported/133200997/export-200273ce91656d5788f94100a10b8ef2-monde_nbrop.scn   Ğ"    ²      Î¯¢•73—¥•£¾¶½Ÿ    P   .godot/exported/133200997/export-5cee6d9c39eb1f86427b93b4728bf279-demarrage.scn ğ„"    v      ëvxxçù¿½«/h'ßXR    L   .godot/exported/133200997/export-aa3f5c97579d5c748215bbb2e364ddeb-intro.scn pˆ"    s      ¥å|…ºæx®WeR%ÏÎ^^    P   .godot/exported/133200997/export-d14dd8d31f125e1e0ef6127d87332ede-lecture.res   `ÒŸ    «      B¶ÇŸÌ4§ÈH?”©ô    T   .godot/exported/133200997/export-e1730a83bcdd10adb50e855549e9d1a5-lecture_gras.res  ÕŸ    ²      ee	úHˆlJf`“şS    P   .godot/exported/133200997/export-e5e98779eb325577f46722db33adc018-village.scn   P”"    ®      N¥xûyÎ’ŒvœÀY)#¬    X   .godot/exported/133200997/export-ea8c73188fb4d19fd280e67918ae6a4a-place_centrale.scn    ‘"    µ      5æò)Å+Â·²¹:FÔA¶í    P   .godot/exported/133200997/export-f648ecb0d4b28fdffbe03592daed5657-monde_alg.scn ğ‹"    Ó      º˜G¹¾4®NûøpF’:ˆ    (   .godot/global_script_class_cache.cfg    ği3    Z      üíÇõçÂKˆ‰:¬¿–    X   .godot/imported/AtkinsonHyperlegible-Bold.ttf-093493fe84c7b24677e6f1f2e3613f80.fontdata €â    ˆ      ñhï—M&Üávå8š    \   .godot/imported/AtkinsonHyperlegible-Regular.ttf-0113e89dbb5c42a98175e9a7c036984e.fontdata  Ğk    †      É°a¨òüÚªU|Ócûn~q    @   .godot/imported/Bank.fbx-89047dd6fc216b7a365a742a6663dc0a.scn           R     =èÈ{„ÖÇN%.dhÛÖ“    @   .godot/imported/Banner.fbx-2c8afdf5da7c93549ed6f45b80414f5a.scn ğc     4      L§mhgCÿÚí1Áfl»    @   .godot/imported/Bridge.fbx-59c211eae146f9fd41c34c230b42afd1.scn àp     	7      •8Êq€ÎYOÔ¼AzË>    @   .godot/imported/Bush1.fbx-74013a4a2fdc3dd1a23d54b7aff10df9.scn   p     Ù      <¸Âí«’vù¥’a$j    @   .godot/imported/Bush2.fbx-134c0362a9774efc6736b59289d9b548.scn  0„     ù"      Ê’&×Ê-]ÁÉãuRv    @   .godot/imported/Bush3.fbx-fb3e4885384315f2f922f41de4fa7fad.scn  à§     Y      Ï¨ˆhjv­*˜Â+Ş    P   .godot/imported/DejaVuSans-Bold.ttf-f92a6afa53a66bc66e6ff8e70c223ed9.fontdata    ò    ¾     ¡OĞ(^—Gi#¨ıædq¬    L   .godot/imported/DejaVuSans.ttf-f302f8b61e1b47134015c47590177662.fontdata    –    ûŠ     Ô÷JÿQü šPÃU–    P   .godot/imported/DejaVuSerif-Bold.ttf-e252678d13cc3121d978c600cb158d5b.fontdata  ÀŒœ    áD     ³¡HvQôèàú‚X’ dË    @   .godot/imported/Door.fbx-52ea3df833a881e656967fff9ccea64d.scn    ¨     ß(      ¯Zƒì«äô*.qYôoE    @   .godot/imported/Dummy.fbx-1e04f4ad7fe8440829407aa8b6fcee94.scn  0Ò     #      `·`¨¾™ Z§è-õâ'    H   .godot/imported/Female_Casual.fbx-6152339cfee5d1471ddc1999df8e5205.scn  Àz     â²     $yãÈ…TT!Š „ÀO    H   .godot/imported/Female_Dress.fbx-0dd21c720d46d85550890f7c2d531d19.scn   `.     ;l     İü>LºßbÅ#$@Úd
+    @   .godot/imported/Flat.fbx-957121f83e0af4905f7613cddb6cd29b.scn   0     °8     ÃÀ$ø·fÉR*
+õÄW ^L    @   .godot/imported/Flat2.fbx-1f5b3c9f9c2d96a0f3104a3f1b09e232.scn  ÀR     ¹±      Ğæ›oÇI`oœ:şÇ    @   .godot/imported/Grass1.fbx-e1b8ba74ce147fc64324a225db89cdd0.scn ğ¼     Ñ      ™5d`g<8Ëg–^ÚDu    @   .godot/imported/Grass2.fbx-f8db78f1a81a05a3126b59372cd4fd48.scn €Ï     Ê      kÓÛÍqºØga&„QYÅd    @   .godot/imported/Grass3.fbx-d5e17228901e56bf6261bf80f9885ed1.scn  î     £      İxãa6P¼`&Ãó¯ÔOé    D   .godot/imported/Hospital.fbx-005ae0cd0edc4310712695b8be45a81e.scn   >     ©à     ½ÈÍH¾iºùš„YâÚ¬    @   .godot/imported/Hotel.png-cd1a02fbe47433db4be3776d8f153054.ctex ğ     ²       ¿İ1N",¬¸–OH“vQ    @   .godot/imported/House.fbx-936650f1c34b73636e57a7215255752b.scn  0‹          JX¬˜¹ ÏÁÿ¾„D‹—    @   .godot/imported/House2.fbx-58cb2ab11d6f60b2606e0543ab5fef70.scn €!     r:     _²ÃcêZâNú™»»Æ    @   .godot/imported/House3.fbx-243c32ea25206dab5feb90f177fa3007.scn °\	     ;5     [tH¶
+7¶RÚèÆ}%>    @   .godot/imported/House4.fbx-f1a5a796562a08b730d658bb1e503173.scn  ’     lA     QGô<{9ølCH4ôÒ×‰W    @   .godot/imported/House5.fbx-6396b67b9b337063ef4202b54eaf34f0.scn ÀÔ     ±µ     y—qQÇêr^ó®©Šì    H   .godot/imported/HouseTexture1.png-4b1a11cf6c4d4a87f3fe24c6fd16bca5.ctex p     ®       ùš–û¨:éQî[¾¥    H   .godot/imported/HouseTexture2.png-a2ab6ba7501adedf5dc6c074369e9fca.ctex ğ‘     ¬       …ñæÌ_¤vW7÷¨ı¸£    H   .godot/imported/HouseTexture3.png-2afa61133b9b184df54c80c2509f77e3.ctex p“     ²       ¿İ1N",¬¸–OH“vQ    H   .godot/imported/HouseTexture4.png-05f07f97159f73f1d5ed7cd39d89b28e.ctex  •     ®       BÌ3[á5–Ùã§|'g    L   .godot/imported/LargeSimpleTower.fbx-e9f850f329d09670726d2a29ee86c2d5.scn   ä     ®-      {Ã•'1ªöÅ™¢¶¤ú    L   .godot/imported/LargeSquareTower.fbx-d5dc1831bae22d3bafcae3b9ef98b090.scn   €     „4      ï;4›ñ%äMƒEµ<Ô#­    P   .godot/imported/LargeSquareTowerBricks.fbx-9c9b5d86f22fa3deae018857cfde3cf9.scn ĞG     öC      C{}êû96ú¡Éı+0å‡    D   .godot/imported/LargeTower.fbx-794bc64f079b62699f56e5c4cfd17511.scn Œ     Ğ5      Çg^é¤P•ğ‚_û]    H   .godot/imported/Male_Casual.fbx-5140c8ae73a83900f69be1cddf3f1814.scn    P›     Xq     ÿ0±ÉjÔciYqó]@á    D   .godot/imported/Male_Shirt.fbx-76ec95e241cd2181bf659061a9049c7f.scn `     zl     óŸò†wö3€æ9«)(    L   .godot/imported/NbrOp 07 Appli Q1.png-8944afae0d969a0e2c66312345a9d1af.ctex Ğš    Ö      ĞÖ;ãwÁ‘àİ8r;    P   .godot/imported/NbrOp 07 Appli Q10.png-140afd0c29358aa71c7bcff5bd1384ab.ctex     ¯    °      Y©WOYK_xŠ:J    L   .godot/imported/NbrOp 07 Appli Q2.png-da684856f0652d22a7aec8aeed502dc0.ctex €     Ş      MØÄåÖ{ô°j—ÍM jo¶    L   .godot/imported/NbrOp 07 Appli Q8.png-24b2ec4b792e81748d3a6af42c45175a.ctex 0¨           šnKˆ¾R?.³TÌ:M•Ìé    L   .godot/imported/NbrOp 20 Appli Q1.png-afa7abffad815e7464c3174d267f15b1.ctex àL    „?      „-dC.]Ú&	ØeR)    P   .godot/imported/NbrOp 20 Appli Q10.png-6aab7df54b92839d29c2a8fcef06db63.ctex    €ª          ¤¦&Cf©ó)ô]s_¹ +    L   .godot/imported/NbrOp 20 Appli Q2.png-f27cca2d569448a8c4b5e75970829078.ctex @    Ú	      )º
+¿}u‘ÀŠí
+»áh    L   .godot/imported/NbrOp 20 Appli Q3.png-85002f8612459369c173f3c1dc44162b.ctex ğ—    ¼      QÏ½3%nì9xmÂ‹    H   .godot/imported/PointyTower.fbx-40078b43d29cc271ae350c3cdb5315da.scn    Ã     kE      ï®O²-0Õ¦C‡¨zH    @   .godot/imported/Rock1.fbx-379c29fe3a6c0054c91f74e5911ec5c5.scn  `	     1      >_¨©é›"jCİŠ½šÕ    @   .godot/imported/Rock2.fbx-ee0f805bb75f0fcfd7e461dd72842968.scn  P     8      ÓÁâ}(~~¥ÿ8    @   .godot/imported/Rock3.fbx-8ec120e8e8773759f62c24f0f27b3bd3.scn  @#     L      øwö€´qRØàV×ûÉçñ§    @   .godot/imported/Shop.fbx-c51c2f9e3fe5233381d74c23058577ad.scn   €–     /Ë      “¤9khk.Ëù*1à5    @   .godot/imported/Shop.png-5541034db8628a8d1d4b1ea53499ee76.ctex  `b     ²       ¿İ1N",¬¸–OH“vQ    L   .godot/imported/SimpleTowerBricks.fbx-d6931339479a4905d153c1a7a85711ca.scn  €     ¬       ì­¸Ÿ–{×à!z&    H   .godot/imported/Simpletower.fbx-ae9145c2441b6c40ca9e3ba34b0b6d51.scn    0	     œ      òFiÜÜVbÃ è‰Àß    L   .godot/imported/SmallSquareTower.fbx-aa7e31edf256d8da348115a0e774f8bb.scn   ğ@     ±)      ´‹Lûµçèı	ÒæÙfï    P   .godot/imported/SmallSquareTowerBricks.fbx-15e39907dcb4616ee38ba65a01c2ccce.scn pk     6      Iº§`x˜é½ÃDQk.µ×    D   .godot/imported/SmallTower.fbx-3b9e72b4fdb5bee5f5027f2303286d7b.scn @¢     Ş&      ¥uFÌ¶¬c@ÊÛTEN    D   .godot/imported/TallWall.fbx-d7b8ce0cac563da7ba4affe5913958d6.scn   ĞÉ           —ª©ó9¬Oòl~Ù    H   .godot/imported/TallWallBricks.fbx-8af79d6556948c9ace3ccf365af98559.scn Ø     ½      D²¡XÜÛ=@Ûqğã<LŸ    L   .godot/imported/TallWallEntrance.fbx-53c1467e95aff01dab34cb520b38c112.scn    ï     ±      rp	õ’½c|ßÈÙ5Ã    @   .godot/imported/Target.fbx-d4848d044e847996e583bcf6e7e4bcc7.scn €     Ø      @U•“~9„Ä2„_jHÃ    L   .godot/imported/TargetWithArrows.fbx-328ee1707a18faa5d228e73758c7f705.scn   !     n,      W…ñ?ÈÁZùşåÄ    @   .godot/imported/Tower.fbx-7eb2ccb67f5fb8bd88dff727ea96f141.scn  @N     ¯H      |,~N#ÓeÜ“•ª—3u    @   .godot/imported/Tree1.fbx-ea7aab8aa8a016260495bb0548d4cc6e.scn  @/     >=      v7Qán´÷‰#İ#[~    @   .godot/imported/Tree2.fbx-46113ba956bb3a353f4c42b49bdec61b.scn  0m     ~N      ıêpÃ¶š§lv:ÌÏ&ëÒŠ    @   .godot/imported/Tree3.fbx-cc93994de3f13400488d0c7d710341c5.scn  `¼     	A      s>¸6Ìªµdİ[²“Ò    @   .godot/imported/Tree4.fbx-f7e0a89e4488ae1ffb59481129c3ff32.scn   ş     á{      â5ÊVíç?FíÀâ&ºL–    @   .godot/imported/Tunnel.fbx-2bd51dc1a789ae3bc9fe81e31ee9a1e4.scn  —     _      ºŒ…^Ö(€@BêÒŠª<    @   .godot/imported/Wall.fbx-a67c51eb2f50fc2b27656c87e3ac3d4b.scn   °§     +      Ò¢zSW½CLSõóò    D   .godot/imported/WallBricks.fbx-21d884890fdb53b001b6720f9ba17222.scn ¶     ô      HĞÿÇ¾‡2¾@A­&Uj²    H   .godot/imported/WallEntrance.fbx-8b2d631e01b4e78a6678cb4fb2e22adf.scn   @Í           ”K7×­eYğ‚™    L   .godot/imported/WallEntranceBricks.fbx-a3ac7f753596dba100e3aec33846c5ae.scn ß     h      §ıƒ«=7õùá{ü0ÇXë    L   .godot/imported/WatchTowerWRoof.fbx-f203124b64407577a7d818449cd0f48e.scn    À     d(      óÕ…ómnŞ’H1bÄî    D   .godot/imported/Watchtower.fbx-f640d17ac54fd32737b71b4c32068696.scn @÷     È      b¯¨¥‚ßÎô;Øƒ.a™    @   .godot/imported/Well.fbx-efead84285e66d74fe46f8be8bf35d87.scn   ğ@     Ø      &ÕMGøxœ$oØ“n‘f^    H   .godot/imported/WindowGothic.fbx-6f675382f4cdc1f3f11a4d9436380296.scn   €V            ET¹H(Ô{!'Ih?(ÛÚ    H   .godot/imported/WindowSquare.fbx-587a24a59b35f847ee2acf482d197f11.scn   0f     ±	      ŒÔ{ºh	æ`qƒŠhæ’·    D   .godot/imported/artisans.png-bb09887d431114ad0c25832615cbab16.ctex   w8    (h     ÍÑİ…-a¨-¸e#“Ó,×    D   .godot/imported/babylone.png-0c0f5c73f7e22f610441fc500ee19ea2.ctex  0ßV    èí      ãÑÕÓèaóxdùİ8¸1    H   .godot/imported/bagdad_12e.png-b1ab98c7bc93a21e12bf58693242181b.ctex     Íw    ú!     dEòd;ÂÔÉÎn\p–ÚÙ    D   .godot/imported/bagdad_9e.png-2728c9cde4e597553bab82ee43da9f10.ctex  O™    U      /9ŒW×µ¢¡°Rœ…ï±,    H   .godot/imported/bagdad_an_mil.png-938c4b021d8b0a1076f35b729431a9ca.ctex 0¤¹    ˆ{      è†=¦ó–zMpŸjN    P   .godot/imported/bagdad_ney.ogg-a02b8660f0a444287e3f193482a5f462.oggvorbisstr    Ğ×Ÿ    ³º     -Î)KæßŠfW´X    P   .godot/imported/bagdad_oud.ogg-9070e7e1ea608eb48b651ebb25c4b92e.oggvorbisstr    P“¥    ›     Óİ6NÉmâ‰•Ô§Ì>    P   .godot/imported/bagdad_qanoun.ogg-b5ee8f1e81142c23c9c4b2d1a05900dc.oggvorbisstr °«ª    ³7     Ñø2Íeş\ùn­mZ÷    H   .godot/imported/brique_crue.png-391b6745511abb9bfb2b19cb1a2a539b.ctex   ğSü    ¨}      }™z\†*õ
+é:¹    H   .godot/imported/brique_cuite.png-3e295178250191d60712414d0cf49964.ctex  pÒü    Ê      7€–ı÷5¹¾ú)`AWÉò    T   .godot/imported/bruit_applaudir.ogg-8bbc33959b06040f5f7d13eb4f554ceb.oggvorbisstr   0ä±    ï´      Äµ*×ÉÅ*JØ1ylO!    P   .godot/imported/bruit_bagdad.ogg-b43f0ad64413a7f6dae37514bb784ed1.oggvorbisstr  à™²    ?     Àrø…‡“’ôÖNÌÍE…\    P   .godot/imported/bruit_brise.ogg-9eab6007869ede7d5773d9fff35f5dde.oggvorbisstr   àŸ¶    ;     ö(ä4J_káØÍ«ÈÔ÷Fú    T   .godot/imported/bruit_chantier.ogg-85a35dad3d4ca95b0ee2a947fbf7aad4.oggvorbisstr    à¢¸    7     T`zmUÆ·×ˆÄ”m)    P   .godot/imported/bruit_coffre.ogg-982cdf72cb945ee96dc4c3b19a061711.oggvorbisstr  ÀÚ¹    ›K      #¶D'e2!–U\ÿ&|–    L   .godot/imported/bruit_eau.ogg-11a5e15c858cf6a8890d0a00641a0839.oggvorbisstr  'º    3g     0#5„"]”Ù>.m?'    P   .godot/imported/bruit_envol.ogg-44ec90a08ed08f6be118f5cf2b1bfb15.oggvorbisstr   ½    kS      l/µÎ_3à…Õ¦Œ:€    L   .godot/imported/bruit_feu.ogg-fbaa26857782e70a640321ee30e772aa.oggvorbisstr @ã½    ë”     ×F8ŞE¾Ä¤ìhi½#e    T   .godot/imported/bruit_fontaine.ogg-a2b6cb349a10653b1e6ba6abdb306bb1.oggvorbisstr    ğxÁ    kd     Ô	)Øã’¯ÿÒ[’    P   .godot/imported/bruit_jarre.ogg-7785bb408d1c734de0bdbb840d797d97.oggvorbisstr    ŞÃ    ¿=      Ô±ß–\Æw~ÿ˜œŞ0    P   .godot/imported/bruit_jungle.ogg-acad2bbfa8f77ff511a1b6c2568ce1e4.oggvorbisstr   Ä    k     |¼DàD1ba zú{o    T   .godot/imported/bruit_marteau_1.ogg-0c5565cbd1c6f844f72fab569254a198.oggvorbisstr   Ğ2È    o       î0*r0Èîá ØGp†W    T   .godot/imported/bruit_marteau_2.ogg-42ad10f5168cd2920c9a31d2b76d697c.oggvorbisstr    TÈ    Û      1_qôù×¢¦E8;\n    T   .godot/imported/bruit_marteau_3.ogg-48fc532f4540e914df24ed1c921e3fbc.oggvorbisstr    tÈ    ÷      ïæ Ÿ¦¤t×Åßí÷    \   .godot/imported/bruit_marteau_pierre_1.ogg-13de1cb9e7aa1df00f59c17425aab264.oggvorbisstr    `•È    k      \&Ùêâª†eÕ„iÌg    \   .godot/imported/bruit_marteau_pierre_2.ogg-ca08beb45a09eac6900d901126ddf198.oggvorbisstr    ­È    7      zl˜ù£§ğş1_t¶HNlb    \   .godot/imported/bruit_marteau_pierre_3.ogg-1c54b5bb1c091c1a1a50538bec44b0da.oggvorbisstr    ÅÈ    _      Ã)¡ÔLb]nr²+MS£É‘    P   .godot/imported/bruit_orage.ogg-b44cf9b427894efe146f7d409b98ba79.oggvorbisstr   °İÈ    ßò     a5Å®±ßb¶_›Î,­    \   .godot/imported/bruit_pas_dromadaire_1.ogg-a6c5f4571b39ee7618209c11eae3a9a2.oggvorbisstr    PÑË    ·      uÂg õÚßÎÏ¬Ë­Ø    \   .godot/imported/bruit_pas_dromadaire_2.ogg-b590b6d617c9d9d003b049df1d3d2867.oggvorbisstr    ĞíË    ³      Ë'Í¡“`|€|%š¿ùfh    \   .godot/imported/bruit_pas_dromadaire_3.ogg-707eb0d5058e362b4e85f1b96017e555.oggvorbisstr    P
+Ì    ›      ş/¡Ù†‡Ó²ÁÒ£)Î    T   .godot/imported/bruit_pas_dur_1.ogg-9723263240995fcfdcbcb16272b9557f.oggvorbisstr   °&Ì          š>N=q¼¦õÜtÉ•&    T   .godot/imported/bruit_pas_dur_2.ogg-dc010727e79018ca84190facd0f5ce7c.oggvorbisstr   €=Ì    û      É¸©µµL)9ÿ!tšxƒ9    T   .godot/imported/bruit_pas_dur_3.ogg-78ea7b34e132e96391565b4e40653172.oggvorbisstr   @TÌ          =¯½Yu0$Ë½Ÿ#Æ€    T   .godot/imported/bruit_pas_dur_4.ogg-e8e340d29def6f34738925b370215ec0.oggvorbisstr   kÌ    ï      0¥9¦2Ç=-1ô71\×    T   .godot/imported/bruit_pas_sable_1.ogg-1338a335b1e2d63564e4ec4ca032d2c3.oggvorbisstr ÀÌ    ƒ      ¹lrvMÑ›~Ş,b:g5Ò    T   .godot/imported/bruit_pas_sable_2.ogg-e86bde47c650da39069dbfa67f441f07.oggvorbisstr ›Ì    O      .Àq…Eşığß\^‹oz‰©    T   .godot/imported/bruit_pas_sable_3.ogg-24848ff158e43fdd6494b6c8437b0cd4.oggvorbisstr  ´Ì    ·      İosDŒ}J‘yú&÷’Ş=    T   .godot/imported/bruit_pas_sable_4.ogg-24b16683faced7e790cc26cc33b11b0b.oggvorbisstr  ÍÌ    {      ä%	é`Bkz`Pl.Ëœ    P   .godot/imported/bruit_pluie.ogg-f59b8fe69f88b5821fac5b0798ce5576.oggvorbisstr   àæÌ    Ÿ]     Xvo¡Á4héqµ¨,)    P   .godot/imported/bruit_rafale.ogg-be3c0728a17b05412a260ebd6aefa2ed.oggvorbisstr  @EÏ    ÿ­     @1‚ÆÆÃ+BÙÎËCé    T   .godot/imported/bruit_roucoule.ogg-18207e5f8318e4e7e273f2fe1e356ebc.oggvorbisstr     ôĞ    Ïñ      Ÿ—I
+^Ô*9Óü!¯ş    P   .godot/imported/bruit_souk.ogg-3320880b7a95b42e04e742f8d83218fc.oggvorbisstr    æÑ    C=      7J6şHoæ‘Qêu(ÿˆU    P   .godot/imported/bruit_vent.ogg-701a99ad7ff05c3fc2afdc915a23045e.oggvorbisstr     $Ô    '     #ÇU„× –Míîp•(    L   .godot/imported/buggy_bip.ogg-a384e0f5431183c176a0ec4fcd26aa5f.oggvorbisstr 4Ø    ï      _§¿…¬86”©údxôû    P   .godot/imported/buggy_boue.ogg-9914274daa6774d1c52e83a600df7084.oggvorbisstr    0KØ    ¿J      …®-ËÓ_×Í`„@¶î¢    P   .godot/imported/buggy_choc.ogg-853f215e4e3b1dfb53ae68dc45384ffd.oggvorbisstr    °–Ø          JÓjÓÌ°–¤Üwœ±9A    T   .godot/imported/buggy_crissement.ogg-b822bfbf388fc35c68c27693ca42d39a.oggvorbisstr  ğ²Ø    S      a??óO¼]×­(‚uR    T   .godot/imported/buggy_demarreur.ogg-6ae44b1bcebed949c3351051d21de66e.oggvorbisstr   ÀÙ    6      ó=©éÕk_«á{CtÔÌC    P   .godot/imported/buggy_etouffe.ogg-d04996e64af2eff65f7d0dd1e8480264.oggvorbisstr  =Ù    ×B      7ì·}Ë®›R}!ìÇO>    P   .godot/imported/buggy_moteur.ogg-4b30909781aa9b7d2bf054d05fb6dee1.oggvorbisstr  @Ù    Â      /õãüŒ1-³­Xp:    X   .godot/imported/course_pneu_eclate.ogg-064016300dca677f0da4d5c64420be31.oggvorbisstr    DÚ    s3      ¹_”šïê|$dÿF.wâ    T   .godot/imported/course_pneu_plat.ogg-28b31fe4fa49ed587f9eaabecbd2fb07.oggvorbisstr  PxÚ    ›       §ÊÓB2å
+¡$½¢ÔÍ™ó    P   .godot/imported/course_rhinos.ogg-b9e692ea5d63288839ae3dc94e5d26dd.oggvorbisstr °™Ú    ?‘      £îØƒ‡O/¥I{Ğv´•Æ    P   .godot/imported/course_rires.ogg-30702a09cf70187eeafa64b72ac0b048.oggvorbisstr  °+Û    ¯G      
+Ò¾õ<Æ
+aÄ[·î`w    D   .godot/imported/dalles.png-de9ecabd631edf48c337cfc5c0b4f015.ctex    Üü    3     ÕO8Ô‹g^êÜ']Tµ\    H   .godot/imported/dalles_pierre.png-ed35bccad1fedd98778f85cd158602f5.ctex ğş    ÊM     çpPQŞY}„#Ö&X)    H   .godot/imported/enseignant-ur.png-d9a945f003159c003b2ce200d8102161.ctex ÀÚ    ì)     b&BØTK	êõmø0wH    D   .godot/imported/faience.png-46e7c284ee5ee05184ac18fd6df8453f.ctex   ^ÿ    (	      ÅT4ù—(/sÍós’©¯ÌY    H   .godot/imported/fond_accueil.jpg-6d41bf1ffe759d32a58467940bf231c5.ctex  °Oô    jô     $~ŸüKÙ»…¤
+Jl °Ri    @   .godot/imported/forge.png-19882a0ecb31d5213794ae1bd0ba6ae6.ctex °Ió    Â#     µ+§(|å3Në™êat    @   .godot/imported/globe.png-83de9408ad36172ab328de15d2529235.ctex hÿ    ƒ      ÍÁØáE¤ƒ\?/zp®Î    @   .godot/imported/icon.svg-218a8f2b3041327d8a5756f3a245f83b.ctex  ğÔ!    B      `~VJ0.³z‹•tÄ1    @   .godot/imported/inde.png-ac79cba40df2592f6c251ceb04e18b0f.ctex  €h    Zç      >¸êÎ†XfØàYyÃ³˜    H   .godot/imported/intro_logo.png-aaa6592976e679c9376bb9b892e56bf3.ctex    €û    ¨‚     ˆ ½Í¶˜Å,İp1İı’    D   .godot/imported/laterite.png-7ffb40927769cf67f387253070179f39.ctex  €ìÿ    6     ³ªä=-l<ß)Oè¤+    P   .godot/imported/mage_musique.ogg-bb996c260e0f1064a8b98fafd92c2246.oggvorbisstr   tÛ    —å      ¡“Ÿ"
+ø#?;ó¼\    L   .godot/imported/maison_toit_bleu.png-2130d1bac2f063a8efc7cb8b2768078b.ctex  z!     ª       eº°mæøızu0²>+È    P   .godot/imported/maison_toit_orange.png-04e7efa15c9d196f91e303f4a2605a41.ctex    |!     ®       ZbÆŸ.ã)ÆR@·Ôw:    L   .godot/imported/maison_toit_rouge.png-96f5d684b20bdad4bdd95855035da4aa.ctex }!     ²       ˆ~šÔÁ8Æ­°Õ&Ó'ß    L   .godot/imported/maison_toit_sable.png-5343367f70888f699c4b05dfe088a26d.ctex  !     ®        §oŒL²
+æ&03tÈÕ    L   .godot/imported/maison_toit_vert.png-8a30912067afc9d85c84333a33216314.ctex   €!     ®       !{Ç©	Î.¶Bü5Ñ&Ù    P   .godot/imported/maison_toit_violet.png-058914417ceada4376f3fff0505f1eb3.ctex     ‚!     ª       o!y*£LIş´ÉĞ¦	Ä    H   .godot/imported/mesopotamie.png-0dbb9c6f15b51e445a4ff444c3f12d76.ctex   àO7    Î^      XÒ§YY}³ªü±b=    H   .godot/imported/moucharabieh.png-d623937763449589e33be8473fb898df.ctex  `#    v       WÈr×y2©Ù‡_°r [r    H   .godot/imported/pave_chemin.png-b95c978f8378cb03a1305fb4881d6c79.ctex   °D    D      @ßåÔZQÃ©æ/5?˜D    D   .godot/imported/pave_rond.png-e5007df61847e1bf80d1d7fb7440eddd.ctex ĞF    ¾G     Z‡¾S`Pª·–Ïû?s    H   .godot/imported/pierre_mur.png-334da67b1991d226081eea3223595435.ctex    `           òOp’™o3yµª#„·    D   .godot/imported/portraits.png-d41d9e5bca855ac1b753546caaf03640.ctex °®W    `C     Ä2)óœv6ÅyAî»˜°ô¨    H   .godot/imported/rencontres_a.png-7c92113f73bce0a95c7b497cdb97f297.ctex  òu    n      v6cÅY’\p³]‘Êªy    H   .godot/imported/rencontres_b.png-f238552420e42e006c1c862bbb0a62fc.ctex  €–    †G      şß5o¢$º<5P¡€*[áµ    D   .godot/imported/savants.png-c57057aea2f9dc82931d8f719ff79a43.ctex   M¶    ¢G      X[¾ù‰0™q´dP¿&8    T   .godot/imported/tension_cordes.ogg-7d9f673873efb3e6883f7d0260d6545a.oggvorbisstr    €ZÜ    _Z      Yá˜ïƒäd©Mí#°°    T   .godot/imported/tension_tambours.ogg-8cea9845d3644fd2cb22496a777d6fae.oggvorbisstr   µÜ    gm      /—tÁ99€~KF]¾iÖ    L   .godot/imported/terre_craquelee.png-a9d226d69d4c92b03d4a5ea732395ab9.ctex   0›    lµ     Ï|á˜š,LÇb! 3+_    D   .godot/imported/tuiles.png-18ddad2f575a793a18477992be48d310.ctex    pQ	    ä      T4ú‚Ù™&Ö/ÔÀ™    P   .godot/imported/village_calme.ogg-e535a2259c6b2a14cc2b6d478bbca6e4.oggvorbisstr Ğ#İ    g     Ñ«˜¯%e¿í:ß¨9¿8*    T   .godot/imported/village_caravane.ogg-19d0f6e250b2bd88bb15433e4f48678c.oggvorbisstr   ³á    ûš     óˆ[‚£±ÇP²£âŒ\lÍ    P   .godot/imported/village_danse.ogg-3d9cbbfbb2d47499a9216a1fa13ae575.oggvorbisstr ÀNç    ÿÚ     †’kúXª ¶ƒ¹šIñ_º    P   .godot/imported/village_flute.ogg-a6c39fc9a2c33d52b996914b5b646470.oggvorbisstr €*ì    #²     »Øã:¦]×„’),›ò¢    T   .godot/imported/village_marche.ogg-9f6eab9e0daee5517d0ce741a8847253.oggvorbisstr    pİï    û     p‰k•ğ¬…CZ©8ÊRsÏ    P   .godot/imported/village_soir.ogg-2f9c043896e79fb01fdce412a029c56f.oggvorbisstr  0ìõ    7w     
+ŒUÌ_æè(~Å‚
+†õÿZ    D   .godot/imported/voyage.png-9cbcc76e9d2eb0690c14bbf9ec4669ef.ctex    À”Ö     8     Æ¼‚/İ2:lMPÎ½Ç       .godot/uid_cache.bin     Å3    ïG      —¹ï0t& ï5ÙfNwŠ    0   assets/cc0/quaternius/batiments/Bank.fbx.import R     ¦       ,ì“!¿p‰ ÖÌLÜ0o    0   assets/cc0/quaternius/batiments/Flat.fbx.import à=     ¦       òzd}ØØt÷Ÿ I8Û    4   assets/cc0/quaternius/batiments/Flat2.fbx.import    €     §       Œ_ê¹ù–…“…WlÚúX×b    4   assets/cc0/quaternius/batiments/Hospital.fbx.import @     ª       ìÛL¶Ğ^SaK…—n’}Æ    4   assets/cc0/quaternius/batiments/Hotel.png.import    °      Â       şê; P­£nä
+S~ï@    4   assets/cc0/quaternius/batiments/House.fbx.import    À     ¦       Mír$l}”c"doàî    4   assets/cc0/quaternius/batiments/House2.fbx.import    \	     ¨       kG¢5(x<Sß/q¸Ò    4   assets/cc0/quaternius/batiments/House3.fbx.import   ğ‘     ¨       èYª%^Á=f ı„    4   assets/cc0/quaternius/batiments/House4.fbx.import   Ô     ¨       ûş™•˜+ˆ©b)µD{ˆP    4   assets/cc0/quaternius/batiments/House5.fbx.import   €Š     ¨        åoÀrî$wASh†    <   assets/cc0/quaternius/batiments/HouseTexture1.png.import     ‘     Ê       ±rWñRôâŸÌ¡õùz    <   assets/cc0/quaternius/batiments/HouseTexture2.png.import     ’     Ê       rdã+Tùç}5Úx«=Ã    <   assets/cc0/quaternius/batiments/HouseTexture3.png.import    0”     Ê       <Ç?µQ³ßcŞ®	ç®    <   assets/cc0/quaternius/batiments/HouseTexture4.png.import    °•     É       çÀ¢Lã&l9‡L£@´%î©    0   assets/cc0/quaternius/batiments/Shop.fbx.import °a     ¦       Ì°ˆ0õEóãJĞé¾È    0   assets/cc0/quaternius/batiments/Shop.png.import  c     Á       ä©x9Ü#SõGâÄ5“ ¨    4   assets/cc0/quaternius/medieval/Banner.fbx.import    0p     ¨       Jõ‹pªÖ2ûÉ6ÿ
+&    4   assets/cc0/quaternius/medieval/Bridge.fbx.import    ğ§     ¨        ¶ı;]5ÜÌãlõØIRÚ    0   assets/cc0/quaternius/medieval/Door.fbx.import  €Ñ     ¥       !í\Pöm;ÅãH    0   assets/cc0/quaternius/medieval/Dummy.fbx.import `ã     ¦       ?ÙSªï4ÓŠã€Ï·W~    <   assets/cc0/quaternius/medieval/LargeSimpleTower.fbx.import  À     ²        'Ï}‘O@ßÔ7:aW´Ÿ    <   assets/cc0/quaternius/medieval/LargeSquareTower.fbx.import  G     ²       ŒˆK5;Á°íká¹¹    D   assets/cc0/quaternius/medieval/LargeSquareTowerBricks.fbx.import    Ğ‹     ¸       oOŞìï½"Q‰¾â×]    8   assets/cc0/quaternius/medieval/LargeTower.fbx.import    `Â     ¬       Ö'÷5Y,ÌUy>3¨,    8   assets/cc0/quaternius/medieval/PointyTower.fbx.import   €     ­       `9æ@¹NvÓº@7À²    <   assets/cc0/quaternius/medieval/SimpleTowerBricks.fbx.import 0@     ³       ü½™•–¾–ş¨€Q¼    8   assets/cc0/quaternius/medieval/Simpletower.fbx.import   Ğ     ­       wdòŠîkVw«z˜Œ=    <   assets/cc0/quaternius/medieval/SmallSquareTower.fbx.import  °j     ±       ^6ğŸiIâèëØ%ˆæ¤™ì    D   assets/cc0/quaternius/medieval/SmallSquareTowerBricks.fbx.import    €¡     ¸       :•Y®ÊŠ¶BV»®%    8   assets/cc0/quaternius/medieval/SmallTower.fbx.import     É     ¬       k9Õ¦Y‚ È¡´[ÌX+    4   assets/cc0/quaternius/medieval/TallWall.fbx.import  à×     ª       aé„gªÃÙ^=F*Õ4ç    <   assets/cc0/quaternius/medieval/TallWallBricks.fbx.import    Pî     °       )¡î
+fÊc$|Ö…wx˜    <   assets/cc0/quaternius/medieval/TallWallEntrance.fbx.import  À     ²       +tø0£5’Ì6ıy’µÆ    4   assets/cc0/quaternius/medieval/Target.fbx.import    `      §       ¦ı‘|‘I{®2‹Lº›    <   assets/cc0/quaternius/medieval/TargetWithArrows.fbx.import  €M     ²       nÆ%¤zn|,bÈŸû‹yœ    0   assets/cc0/quaternius/medieval/Tower.fbx.import ğ–     §       våf­gß™tÛ<    4   assets/cc0/quaternius/medieval/Tunnel.fbx.import     §     ¨       ÃXßBwœÎpíé@kÔ®    0   assets/cc0/quaternius/medieval/Wall.fbx.import  àµ     ¦       )ıtÉüÃb†”ßP½_¼    8   assets/cc0/quaternius/medieval/WallBricks.fbx.import    Ì     ¬       )IÁó£S)z+šÏ    8   assets/cc0/quaternius/medieval/WallEntrance.fbx.import  `Ş     ­       ÅÛsÅ&«ùü Ğ•ñ}«    @   assets/cc0/quaternius/medieval/WallEntranceBricks.fbx.import    €ö     ´       LCÃ¡N6í¹,eãeÑT    <   assets/cc0/quaternius/medieval/WatchTowerWRoof.fbx.import   0@     ±       'àA¾Û§E3ÆÀá‡®Á    8   assets/cc0/quaternius/medieval/Watchtower.fbx.import         ¬       ¶aÛ
+³ÆbŠ¸ëR¸6    0   assets/cc0/quaternius/medieval/Well.fbx.import  ĞU     ¦       ğ5¨ıİ³TcŠ¦ß.9W”    8   assets/cc0/quaternius/medieval/WindowGothic.fbx.import  €e     ­       g›ôİW?ºM±£ \™T!    8   assets/cc0/quaternius/medieval/WindowSquare.fbx.import  ğo     ®       ¾n–fî¹…´‘Zùÿ´    0   assets/cc0/quaternius/nature/Bush1.fbx.import   €ƒ     §       +@ØÕrÙ´qÓ#ğù    0   assets/cc0/quaternius/nature/Bush2.fbx.import   0§     §       ì„ã=¢TšôÄ«Æˆ\4º"    0   assets/cc0/quaternius/nature/Bush3.fbx.import   @¼     §       7óV™ÍÑAsƒ­Oß<”     0   assets/cc0/quaternius/nature/Grass1.fbx.import  ĞÎ     ¨       °–C[ïóQ¤ïDºBÌ,ç    0   assets/cc0/quaternius/nature/Grass2.fbx.import  Pí     ¨       pš?ğÂuÿ7ì1&)æp    0   assets/cc0/quaternius/nature/Grass3.fbx.import  °     ¨       á÷±#Âhù-8S·ª È    0   assets/cc0/quaternius/nature/Rock1.fbx.import         ¦       éÁSwÖ‡^wjL Øö    0   assets/cc0/quaternius/nature/Rock2.fbx.import   "     §       ÔØĞ&Õt²”>Ê21Ü    0   assets/cc0/quaternius/nature/Rock3.fbx.import   .     §       ñ´øk¯å8´Ê%ˆ©Ã    0   assets/cc0/quaternius/nature/Tree1.fbx.import   €l     ¦       ^áÍÖ°ŞW¹ZŒ¿œŸß    0   assets/cc0/quaternius/nature/Tree2.fbx.import   °»     §       â¬6Í U<‡s1Ôoß    0   assets/cc0/quaternius/nature/Tree3.fbx.import   pı     §       Ïİéä>ÓÁŸãÙì    0   assets/cc0/quaternius/nature/Tree4.fbx.import   z     §       ëÀzGK+êX;ÿ×²5D¹    <   assets/cc0/quaternius/personnages/Female_Casual.fbx.import  °-     ¯       ª·õ—áşîvÆo7±-'Ş    <   assets/cc0/quaternius/personnages/Female_Dress.fbx.import    š     ®       ¯£¢fK[aK½o¶$˜    <   assets/cc0/quaternius/personnages/Male_Casual.fbx.import    °     ­       Ô0§óggV\Ó~ßh!%    8   assets/cc0/quaternius/personnages/Male_Shirt.fbx.import ày!     «       ì‘ae#{À®_Rå²µ=    0   assets/cc0/textures/maison_toit_bleu.png.import @{!     Í       š«p'-§"Á±8Ëˆ    4   assets/cc0/textures/maison_toit_orange.png.import   À|!     Î       ºg§©†A‹ y¶—I”n=    4   assets/cc0/textures/maison_toit_rouge.png.import    P~!     Î       DlJä§E²|‡’*
+£    4   assets/cc0/textures/maison_toit_sable.png.import    Ğ!     Î       «Ì^Œ{‰ˆ7ï5Ï    0   assets/cc0/textures/maison_toit_vert.png.import P!     Í       ¸¸Ñ»Áé!aÚîÁÄ    4   assets/cc0/textures/maison_toit_violet.png.import   Ğ‚!     Ï       \7Xñxø¨P˜Ÿc"œj    (   assets/films/tornade_mesopotamie.ogv     ƒ!     B_    i‘ÍHû²¿¿Ò¯éê‹Î       assets/hiver/bonne_fete.pcm °¿    Ğ¯      i&—Ô†ËIG=7hvV    ,   assets/interface/fond_accueil.jpg.import    °á    È       5–`¼Là9 ô[ÎW<¡[9    4   assets/polices/AtkinsonHyperlegible-Bold.ttf.import k    ¶       îOªÊÖÇ¸Lh¶ìÎQm    8   assets/polices/AtkinsonHyperlegible-Regular.ttf.import  àñ    ¹       ‘íÍ`$tĞ5:wÂ—_Ÿ    ,   assets/polices/DejaVuSans-Bold.ttf.import   ` –    ¬       «qO¨@U‡şØëĞUµ\    (   assets/polices/DejaVuSans.ttf.import    Œœ    §       3¦FMîüíñÓ·K@jR    ,   assets/polices/DejaVuSerif-Bold.ttf.import  °ÑŸ    «       è`\oò\Í>î™•„    $   assets/polices/lecture.tres.remap   °K3    d       è÷ûB’w¯
+Ôç~8    (   assets/polices/lecture_gras.tres.remap   L3    i       ‚WIeïŞé*ÑÿH´À    $   assets/sons/bagdad_ney.ogg.import   ’¥    ²       İÿ.ˆöÌâù­?”Ğóˆ    $   assets/sons/bagdad_oud.ogg.import   ğªª    ²       n’0Z¼*1‡çëØ  3É    (   assets/sons/bagdad_qanoun.ogg.import    pã±    ´       ¨i€¼-äj}ıƒôœ°W    (   assets/sons/bruit_applaudir.ogg.import   ™²    ·       ³<q.²Ê`»îiñ¸e™ò†    $   assets/sons/bruit_bagdad.ogg.import  Ÿ¶    ´       ËdDk¯ÔëæšıY½–¼ÌÃ    $   assets/sons/bruit_brise.ogg.import   ¢¸    ²       ¸0 ä?(¹©<1ÀÚ    (   assets/sons/bruit_chantier.ogg.import    Ú¹    µ       ­ı"™<³•%Ù³]
+q    $   assets/sons/bruit_coffre.ogg.import `&º    ³       ïÇŒæ‰’EîËi‚Çs    $   assets/sons/bruit_eau.ogg.import    `½    °       [u|Ş¥r[c½\mö    $   assets/sons/bruit_envol.ogg.import  €â½    ³       úÖzVï¶Á¡›pØE    $   assets/sons/bruit_feu.ogg.import    0xÁ    ±       îø)!hmWp±RæŸÑ    (   assets/sons/bruit_fontaine.ogg.import   `İÃ    ¶       4È½×HÇ²÷œ£"³²    $   assets/sons/bruit_jarre.ogg.import  àÄ    ³       Aîñµ4Qk\³ÈH¡á    $   assets/sons/bruit_jungle.ogg.import 2È    ´       /YæÏçY×KPK¨óµy    (   assets/sons/bruit_marteau_1.ogg.import  @SÈ    ·       x¤ãş‰â_Wâri±    (   assets/sons/bruit_marteau_2.ogg.import  àsÈ    ·       î&zÓe%wËN'’øKXD    (   assets/sons/bruit_marteau_3.ogg.import   ”È    ·       Ï¥|éc´k¹±:pÎ}²    0   assets/sons/bruit_marteau_pierre_1.ogg.import   Ğ¬È    ¾       ‰D5upÍ‹gG¨Ôâ    0   assets/sons/bruit_marteau_pierre_2.ogg.import   ĞÄÈ    ¾        úD`­LğĞ/7±ªøŞ    0   assets/sons/bruit_marteau_pierre_3.ogg.import   ğÜÈ    ¾       zw§¥úl’Aô‹	ÖıY    $   assets/sons/bruit_orage.ogg.import  ĞË    ²       #|G¥Â—Id’X'R»    0   assets/sons/bruit_pas_dromadaire_1.ogg.import   íË    ¾       [æ§Jny‚uä(3ûj$µ    0   assets/sons/bruit_pas_dromadaire_2.ogg.import   	Ì    ¾       œXu2ş¡™]9£½î3z5    0   assets/sons/bruit_pas_dromadaire_3.ogg.import   ğ%Ì    ¾       ¿=ùÀ‘€X‘sŒ/    (   assets/sons/bruit_pas_dur_1.ogg.import  À<Ì    ¶       Z>‹´fëY)Á.Ê+Å…    (   assets/sons/bruit_pas_dur_2.ogg.import  €SÌ    ·       A”şi¼5£~‹M%ÆşØÉ    (   assets/sons/bruit_pas_dur_3.ogg.import  PjÌ    ·       ¤aaà&œ:0P',oÑ––ì    (   assets/sons/bruit_pas_dur_4.ogg.import   Ì    ·       ;•`@zÔUV$¸=?Û    ,   assets/sons/bruit_pas_sable_1.ogg.import    PšÌ    ¹       #¸
+pàdáCı‹Ü°$·     ,   assets/sons/bruit_pas_sable_2.ogg.import    `³Ì    ¸       "T¦@³û*Éõ“Îô     ,   assets/sons/bruit_pas_sable_3.ogg.import    àÌÌ    ¹       Ã¨gçFb¼³ŒT)    ,   assets/sons/bruit_pas_sable_4.ogg.import     æÌ    ¹       Ü!ğ©ô‰ŞĞ†ÿJ*,jí    $   assets/sons/bruit_pluie.ogg.import  €DÏ    ³       ây@„ÿ•A~UÊĞ¼    $   assets/sons/bruit_rafale.ogg.import @óĞ    ´       ûßŸñJàoèjP?Cr=f    (   assets/sons/bruit_roucoule.ogg.import   ĞåÑ    ¶       SÜF¼ÈZÏŸ´M`kòs    $   assets/sons/bruit_souk.ogg.import   à#Ô    ±       ´%H›ùdlßNÜ%JvjÖ    $   assets/sons/bruit_vent.ogg.import   Ğ3Ø    ²       ÿ÷½€İpï
+Ÿ’;ÎM˜È    $   assets/sons/buggy_bip.ogg.import    €JØ    °       Ä”â§%™"*œÕ*[Óñ    $   assets/sons/buggy_boue.ogg.import   ğ•Ø    ²       ‚£›JÕÇ‡æÏûI´}ù    $   assets/sons/buggy_choc.ogg.import   0²Ø    ²       ìÏ¤Ô3­â:Í¼h„j/à    (   assets/sons/buggy_crissement.ogg.import  Ù    ¸       ¨½ëãÜU›µŠ\ıÀ    (   assets/sons/buggy_demarreur.ogg.import  à<Ù    ·       $UÃui.Ô_ a›‰%¬    (   assets/sons/buggy_etouffe.ogg.import    €€Ù    µ       \+Èêt¹°®uÌÌ„gæ²    $   assets/sons/buggy_moteur.ogg.import PCÚ    ´       -Ø+(‰Môko%{ÖìHX    ,   assets/sons/course_pneu_eclate.ogg.import   wÚ    º       †g»À:ˆÎ)„0%´1Úİ³    (   assets/sons/course_pneu_plat.ogg.import ğ˜Ú    ¸       ~»_`éB’ŠãáÁœ2    (   assets/sons/course_rhinos.ogg.import    ğ*Û    µ       wÔ!¹Yãr©l“wè    $   assets/sons/course_rires.ogg.import `sÛ    ´       Óõª‘¿|Ûİÿø4øÅºì    $   assets/sons/mage_musique.ogg.import ÀYÜ    ³       J
+§<AªÑÍÃ'ûßv„|    (   assets/sons/tension_cordes.ogg.import   à´Ü    µ       s¾È¾¨™)A_¦Æ)š/òø    (   assets/sons/tension_tambours.ogg.import #İ    ¸       ñ#˜Iü]Áœ^ç!‚.    (   assets/sons/village_calme.ogg.import    @²á    µ       ’~Ú;¨iÃ™úqw    (   assets/sons/village_caravane.ogg.import  Nç    ¸       ÷…È´K°Q»€(† VÍ    (   assets/sons/village_danse.ogg.import    À)ì    µ       Øîv&¾P&Ó§àûÚ£yG    (   assets/sons/village_flute.ogg.import    °Üï    ´       ^œØş®éIËÃi›NÂĞ    (   assets/sons/village_marche.ogg.import   pëõ    ¶       Yö^´!z±?ãúÏÉ    $   assets/sons/village_soir.ogg.import pcù    ³       áEH\PxèQ«$>ÎåÈö    (   assets/textures/brique_crue.png.import   Ñü    Ç       ® ±ò‘Ñ›æ¡ö±    (   assets/textures/brique_cuite.png.import @Ûü    É       niihÃ& 7MAê    $   assets/textures/dalles.png.import    ş    Â       ‰¨w8}·¿Ôb‹C1ãŒĞ    ,   assets/textures/dalles_pierre.png.import    À]ÿ    Ê       Yq‹~­]‰á\Æ“ĞâJPŠ    $   assets/textures/faience.png.import  Àgÿ    Ä       ¤î>	õkØ7`Ü:Ö‡‰õ    $   assets/textures/globe.png.import    °ëÿ    Á       ¤S.÷›.ûë¾JŸğ¢W§ü    $   assets/textures/laterite.png.import "    Ä       ç«µ»!y1+g:{~'ß    (   assets/textures/moucharabieh.png.import àC    É       Äªîİ´.×>‚ÚrbCº    (   assets/textures/pave_chemin.png.import   F    Ç       BW!ñŠby=NAWRø    (   assets/textures/pave_rond.png.import        Æ       P&Õ»YŞqp8j¿O{ c    (   assets/textures/pierre_mur.png.import   `š    Ç       zw`U&•¶÷04¼³%    ,   assets/textures/terre_craquelee.png.import   P	    Ì       Bá—¶¡±‰“ÿ±ùur¶Á    $   assets/textures/tuiles.png.import   `U	    Ã       +N‰GôƒR³E%ÉI        donnees/assets_attendus.json    ğ‚    %      æÿŞä\VÛ’BˆŞZ	FŒ       donnees/astuces.json     ¨    øu      £3t<a
+~1èˆæª       donnees/circuit.json         m      0ûÈø[M©ÒI±€~—Ô       donnees/circuit_dunes.json  p"    	      ]…_B •Ú#úÄ$ß       donnees/competences.csv €+    ƒ      ŒˆÊºIWì·™dó        donnees/droites_graduees.json   H    7      ;j¾°«îæÉşšÑ        donnees/entrainement/Alg01.json Ğœ    )0      á½Úrñk]™÷ê“Np        donnees/entrainement/Alg02.json  Í    ‡.      ÂA¯‚Ø¢\qccnR Ü        donnees/entrainement/Alg03.json û    '      N4F…ºÉæXä,×M
+Š        donnees/entrainement/Alg04.json  "    A%      ¢$.¬™ Düá¸|Ù5÷ú        donnees/entrainement/Alg05.json ğG    ¾'      JŸ£	+›ÍH—cúŒŒ2Ë        donnees/entrainement/Alg06.json °o    \.      ·åü[ıY@A’·"        donnees/entrainement/Alg07.json     -      çÆÌ(në^PÑX&¶ª        donnees/entrainement/Alg08.json °Ë    ¾(      à(g<”½XÈY­|å        donnees/entrainement/Alg09.json pô    œ2      ›ë-èš¥
+“èÁ×?        donnees/entrainement/Alg10.json '    8      ‹¢{äøS½¹óÿö[ëU        donnees/entrainement/Alg11.json  _    ª&      £iDEŞYÉŠ“±Cãœø        donnees/entrainement/Alg12.json P†    9      ï;n|§8•»6ò->c        donnees/entrainement/Alg13.json `¿    1<      –ØáİİÉØÕä²ÜÑ        donnees/entrainement/Alg14.json  û    -      I$é+Ğ¼n<c5t)        donnees/entrainement/Alg15.json À(     +      ZJPËyöoM/)$fÍ
+}        donnees/entrainement/Alg16.json `T    µ.      8féÎp?ûs&ê®½F<        donnees/entrainement/Alg17.json  ƒ    r+      Ş ²q¸+ª™Œ~uÓ        donnees/entrainement/Esp01.json  ®    Ã4       .–Fps:ŸûÁ;*        donnees/entrainement/Esp02.json pã    /      eÔôZäîúr‹¦Z%ß        donnees/entrainement/Esp03.json     ¾:      SÕØvµiªÓ·µ…Ş,şâ        donnees/entrainement/Esp04.json PM    ö-      c¸IÅ©û´Ñ;½Ûjìi        donnees/entrainement/Esp05.json P{    ™2      fµôQ¥G3’uŸË=)öB²        donnees/entrainement/Esp06.json ğ­    “-      Œğ;cïˆû)D:1R·        donnees/entrainement/Esp07.json Û    '.      ÿ;ÑÔa+=‰~Æ¯ ÀK²        donnees/entrainement/Esp08.json À	    µ2      Q‡…¹IÉ!½Db<«Ì¦Á        donnees/entrainement/Esp09.json €<    Ó0      ~…@<±…`Né*ùŸáıÓ        donnees/entrainement/Esp10.json `m    ²-      ‰m^‘)6Q†BÿZ        donnees/entrainement/Esp11.json  ›    ]-      ´wÕtĞnØâo¬nl        donnees/entrainement/Esp12.json €È    p/      ½¹Ö¾’/ÌË1DÑºHĞ‰ã        donnees/entrainement/Esp13.json ğ÷    ^-      } <i‰5ÅÁZG[éŸ8        donnees/entrainement/Esp14.json P%    +      ƒ1ÕGŞıï<sRöSÏÍ£        donnees/entrainement/Esp15.json `P    Ó(      št„ù€t¾æï“ŒPÛ?-        donnees/entrainement/Esp16.json @y    …(      mrË†ñLvÌ—­¨1ºW3        donnees/entrainement/Esp17.json Ğ¡    ª2      —™¬âDÚ$ßæó
+ßÚ        donnees/entrainement/Esp18.json €Ô    ±.      º*ûéQ¿·’şü®‡[«        donnees/entrainement/Esp19.json @    œ0      §Rı¥M‰ZÛ1ÁGÇõ3        donnees/entrainement/Esp20.json à3    ı4      æ:Zã ßÃDZØãÅ©3]­        donnees/entrainement/Esp21.json àh    ].      -ªŸ§}ü2”?(äT	        donnees/entrainement/Esp22.json @—    n/      N5’vÒ.ÄõIe—¿Ï        donnees/entrainement/Esp23.json °Æ    5      pÉµÉŠ§Ágc–2¤6‡        donnees/entrainement/M1-1.json  Àû    «5      Á}æBVà¹…ª@æ97L        donnees/entrainement/M1-2.json  p1    É2      Ä¯%„€Ğ 
+W¶¨f&        donnees/entrainement/M1-3.json  @d    8      ìy#íŠF#ÅÅŠ‡ÿi>û        donnees/entrainement/M1-4.json  àœ    õ/      “ØÙ½¾Z×ÔŸ¹À,        donnees/entrainement/M1-5.json  àÌ    V0      ¢¹±¯ÈÁ¡'-[¨–“"17        donnees/entrainement/M1-6.json  @ı    ª,      Çs¤©×ÄôÔêO‰À›        donnees/entrainement/M1-7.json  ğ)     r0      ÆDİÓKv¯Ím )&X5        donnees/entrainement/M2-10.json pZ     2      PçHmbØ ~áO~ôÉŸ        donnees/entrainement/M2-11.json Œ     4.      7­¹ÒÁöhMÔ,'        donnees/entrainement/M2-12.json Ğº     {3      ˜í:ú¯x‡:‘â½Õ¾        donnees/entrainement/M2-13.json Pî     6      l¨ŸÏøSš'Æ£èÀF*‰        donnees/entrainement/M2-8.json  `$!    ®/      †âÊH—‰€»²ÜòÙ[ù¯        donnees/entrainement/M2-9.json  T!    ø2      8¸c¼D(f¦>"xMß’Â        donnees/entrainement/Mes01.json ‡!    î2      ¤Ê,à²¡ºn:“GÓ£Ğ        donnees/entrainement/Mes02.json  º!          RéÀÈÖv)H:ê+y+        donnees/entrainement/Mes03.json  Ö!    \      YÀu`²!8v‚>\ğÀ"        donnees/entrainement/Mes04.json €ó!    ÿ      øo}‰î¹÷zNò;|BE        donnees/entrainement/Mes05.json €"    Û      ŞU¸®ßOº2ôñN0€ú        donnees/entrainement/Mes06.json `-"    †*      ]J{„P¯5ƒrÎ®~¨ò        donnees/entrainement/Mes07.json ğW"    ¹,      êƒQ¦B»õ!H9ğ¶¨¬×ì    $   donnees/entrainement/NbrOp01.json   °„"    È,      {¿Ìøªg`Ô!˜í1z    $   donnees/entrainement/NbrOp02.json   €±"    ë,      6¢h¬’™„[<›Õt|:›    $   donnees/entrainement/NbrOp03.json   pŞ"    0      H5o¯î+áøNêI    $   donnees/entrainement/NbrOp04.json   €#    –$      »<ñq¾ìGE×,:(9Z²    $   donnees/entrainement/NbrOp05.json    3#    ’3      ıpÈ lñ‰Oo†U¦1    $   donnees/entrainement/NbrOp06.json   Àf#    ·+      a†¯¶‘úĞ²ãösô9ë    $   donnees/entrainement/NbrOp07.json   €’#    V-      ßÆ«#×ì[Pó±î9Œ    $   donnees/entrainement/NbrOp08.json   à¿#    ±%      q!Ñ°–egãâRæË¾    $   donnees/entrainement/NbrOp09.json    å#    Œ)      ;â}€M<û2xoÊ§£ ô    $   donnees/entrainement/NbrOp10.json   0$    y+      Ìø‘cš.‰xsÊhkÄÒM+    $   donnees/entrainement/NbrOp11.json   °:$    ?%      ı­ôgıæ~WÁUDô¯¸ü    $   donnees/entrainement/NbrOp12.json   ğ_$    !      *•áÓt{"ã «–mMİ&ƒ    $   donnees/entrainement/NbrOp13.json   $    “&      GıÀî`æ¦ÿ…èªK    $   donnees/entrainement/NbrOp14.json   °§$    ¦4      ‹ÍôÂdÃ\¯=-'µµ´ÿ    $   donnees/entrainement/NbrOp15.json   `Ü$    ÿ0      &úş­Óq]Ïğ¶jÿ    $   donnees/entrainement/NbrOp16.json   `%    v5      gpŞÔ¹5NTY7İ’ğ¨ã    $   donnees/entrainement/NbrOp17.json   àB%    Ä'      >ÛaP3ySÃäˆ^qÅ`º    $   donnees/entrainement/NbrOp18.json   °j%    É(      ¥6­}Àñ& EÖvW$    $   donnees/entrainement/NbrOp19.json   €“%    Š6      î]¸±tÈo<ÌcBâS    $   donnees/entrainement/NbrOp20.json   Ê%    ((      ®ïNÂ@‚•Ú_´‡Ì²J²<    $   donnees/entrainement/NbrOp21.json   @ò%    j%      Ğ'jçØcŒ`?şó„»zkä    $   donnees/entrainement/NbrOp22.json   °&    &      úfeì^bv$,cğš|¡    $   donnees/entrainement/NbrOp23.json   Ğ=&    |%      ß‘C"°ÅŞhC¾…?³B×    $   donnees/entrainement/NbrOp24.json   Pc&    Ó'      ™üÑJŞ¦6ëÌ?>‡€Ù    $   donnees/entrainement/NbrOp25.json   0‹&    •$      jk„ÏlJÂlã8­ğL´I    $   donnees/entrainement/NbrOp26.json   Ğ¯&    ¢"      ‹ød"Î°¦B
+y Î¿—    $   donnees/entrainement/NbrOp27.json   €Ò&    $      ÒU«¥ƒ«rVøÑÊÉ+î    $   donnees/entrainement/NbrOp28.json   ö&    É$      :!Ğ¶ŠßhQªôÊNnçg    $   donnees/entrainement/NbrOp29.json   `'    )      vßÅ}Ô$ğ52WòVQº    $   donnees/entrainement/NbrOp30.json   €D'    U"      é·Äøst¯ï6 ÔÀQÉ    $   donnees/entrainement/NbrOp31.json   àf'    Î'      Ì®=²9àZ†=™ä¾"ï    $   donnees/entrainement/NbrOp32.json   °'    )-      ^™a½=®[ -½eZ    $   donnees/entrainement/NbrOp33.json   à»'    q:      Ê‹\ŒŒz!‚}Å5ğÔ~        donnees/entrainement/P1-1.json  `ö'    Á-      µf‹À25?ÃC7¥P|É        donnees/entrainement/P1-2.json  0$(    7      ¸ŒLY£E‘VŠJ‡'à        donnees/entrainement/P1-3.json  @[(    p4      Äı/_Exâ8ÄÕw¾Õ        donnees/entrainement/P1-4.json  °(    l4      uk×^eÌÍû)Âq¼;”        donnees/entrainement/P1-5.json   Ä(    ;3      ¥jª„úÔNò½êıâ¼G        donnees/entrainement/P1-6.json  `÷(    69      ­D•ÙÎİQ¬F¹S=ø(        donnees/entrainement/P2-10.json  0)    «<      Ä²â	…Ö‰â—x‰…$İ-        donnees/entrainement/P2-11.json Pm)    ^B      ¾ĞS¨”¶ñê~º»
+`        donnees/entrainement/P2-7.json  °¯)    3      “6»%Q5¹»Ëb	`¼0        donnees/entrainement/P2-8.json  Àâ)    f7      8ĞØ™© kïXò¾N©        donnees/entrainement/P2-9.json  0*    :      m`­0òÔ{ùè´KlÎW    $   donnees/entrainement/Prop01.json    PT*    I(      M^ÄmÛû¤Òocİ–ÖÌ    $   donnees/entrainement/Prop02.json     |*    V)      ¡3‰#ˆ*|Ä	'äMÜdd5    $   donnees/entrainement/Prop03.json     ¦*    º&      Sÿ™ë´zeRü¼úQ$B    $   donnees/entrainement/Prop04.json    ÀÌ*    ³%      Pï#ßµ‡¶hIÒİ^ZV    $   donnees/entrainement/Prop05.json    €ò*    %      RA„×g	­] «È"7    $   donnees/entrainement/Prop06.json    +    )#      âÔsÒkĞ’ğ¡É¾¦PÓÎ    $   donnees/entrainement/Prop07.json    À:+    â!      Ş2&ôÂšÚƒå!BÀD9n    $   donnees/entrainement/Prop08.json    °\+    †#      `VP
+ND>nÉ<2¸årò    $   donnees/entrainement/Prop09.json    @€+    ‡)       ÿ/9…çÀ=VNö˜ĞÙ    $   donnees/entrainement/Prop10.json    Ğ©+    ;$      ¿=o±hÔ¼FÚ$¹{    $   donnees/entrainement/Prop11.json    Î+    ;)      úº„ŸúØ?Ÿ,:×–ÎW    $   donnees/entrainement/Prop12.json    P÷+    ª$      Ğ¯¦vİ-dtLóúĞ»    $   donnees/entrainement/Prop13.json     ,    }      HzåÕdëİ1¦]	†ÙE>    $   donnees/entrainement/Prop14.json    €:,    '      xW»J¼ˆÄ¯Ïl]
+¹-F       donnees/mondes.json P\    @      iH,†t&“9`ùüA±       donnees/objets.json k    T      i8mY:¹&q:5„    4   donnees/questions/Alg/Alg 01 Appli questions.csv    0V	    ª
+      NÖ®y“ÃÎÄòPÚò¾    4   donnees/questions/Alg/Alg 01 Appli questions.json   à`	    O      §UH?¨2$­o7|    4   donnees/questions/Alg/Alg 02 Appli questions.csv    0u	    ‹      BS|{¾ÜrÁZ
+C¡)¶Û    4   donnees/questions/Alg/Alg 02 Appli questions.json   Àƒ	    œ      øâ®Æ‰)È©õ7«z:    4   donnees/questions/Alg/Alg 03 Appli questions.csv    `	    Ì      sGè÷ÔÅØû}R³•M    4   donnees/questions/Alg/Alg 03 Appli questions.json   0©	    Ú      ¼B¾z"ô”ü®y TiŞ    4   donnees/questions/Alg/Alg 04 Appli questions.csv    ½	    ô      ËbÀGºÈ‡ŸtÀúØÇ¯    4   donnees/questions/Alg/Alg 04 Appli questions.json   É	    ¶      z¹úŒ©¬¯"æß¸"Fü    4   donnees/questions/Alg/Alg 05 Appli questions.csv    Ğİ	    æ	      NKƒˆË¶!mOõI+{´W5    4   donnees/questions/Alg/Alg 05 Appli questions.json   Àç	    ]      IŒÜQóÉ %t½¹Ş…    4   donnees/questions/Alg/Alg 06 Appli questions.csv     û	    #
+      ü0Èc:¢ØksL
+]¬§ß    4   donnees/questions/Alg/Alg 06 Appli questions.json   P
+    ²      éJ}\çß'¤»„=‘ Ô    4   donnees/questions/Alg/Alg 07 Appli questions.csv    
+    û      ƒ÷Økİg.²ºU¥—†„l“    4   donnees/questions/Alg/Alg 07 Appli questions.json   -
+    c#      iZºñqºç 5ëç)¹    4   donnees/questions/Alg/Alg 08 Appli questions.csv    €P
+          ×‹›ªÃsıŒFä©ërFÜ    4   donnees/questions/Alg/Alg 08 Appli questions.json    n
+    Ç3      …+EJKEŠÊÓæñ jM    4   donnees/questions/Alg/Alg 09 Appli questions.csv    p¢
+          å„‡±rÊ-Òƒtr-    4   donnees/questions/Alg/Alg 09 Appli questions.json   ¯
+    û      š8½ì,
+e™¤]”Ü‰Ä    4   donnees/questions/Alg/Alg 10 Appli questions.csv    Ç
+           Ø®[!4»oSbœÁ‚k-i	    4   donnees/questions/Alg/Alg 10 Appli questions.json   0Õ
+    l      Y(
+Ğ´¸¾â† •     4   donnees/questions/Alg/Alg 11 Appli questions.csv     ì
+    >      ‡VĞ'Ûõçl¸ñ™    4   donnees/questions/Alg/Alg 11 Appli questions.json   àú
+    T      7@„h8wí­§˜‘!GÎ    4   donnees/questions/Alg/Alg 12 Appli questions.csv    @    )      jp!'Zƒ.ı_gFgæSõ    4   donnees/questions/Alg/Alg 12 Appli questions.json   p#    a      ØT<1 2G†>/ÏøğŞ7    4   donnees/questions/Alg/Alg 13 Appli questions.csv    à<    €      }¶H,àPeÂP'ë;Šcó    4   donnees/questions/Alg/Alg 13 Appli questions.json   `L    ¡      Ô‘-s÷®¸n$Ì    4   donnees/questions/Alg/Alg 14 Appli questions.csv    e    ó      ¢]ŠĞà'ã9Û#;¾    4   donnees/questions/Alg/Alg 14 Appli questions.json   w    Á      ÒÉRºİùp… véOÁ    4   donnees/questions/Alg/Alg 15 Appli questions.csv    à‘    <      6•*¼rÜW|™û-»Q•    4   donnees/questions/Alg/Alg 15 Appli questions.json    Ÿ    è      u&ÌAF™a/o+è¾+    4   donnees/questions/Alg/Alg 16 Appli questions.csv    ¶    K      Ôåú¡×ÉÌ˜>‹à,Ö@p    4   donnees/questions/Alg/Alg 16 Appli questions.json   `Á    J      ZÙâq{Kç 'è±«>k>    4   donnees/questions/Alg/Alg 17 Appli questions.csv    °Ù    Ò      ÇÜÉW¿·öRvzTwµ    4   donnees/questions/Alg/Alg 17 Appli questions.json   æ    ¶      ±¹¾>iÏ%<]ÃÉwÊ#ºæ    8   donnees/questions/NbrOp/NbrOp 01 Appli questions.csv    Pş    L      g—½ès²@ Ú©tÌˆ4    8   donnees/questions/NbrOp/NbrOp 01 Appli questions.json        $      ÄÕÍ/Ù22±£çä7    8   donnees/questions/NbrOp/NbrOp 02 Appli questions.csv    Ğ    Û	      ‡:…(ş¶ígn‡Lğ‘ì§    8   donnees/questions/NbrOp/NbrOp 02 Appli questions.json   °    Ô      D-¬.ğ-¨GÚr-Ü¦    8   donnees/questions/NbrOp/NbrOp 03 Appli questions.csv    1    ¨      ¥Â‹CÌû2ùÁz"sËëß    8   donnees/questions/NbrOp/NbrOp 03 Appli questions.json   @:    q      }Š;Å*JÙ~ÛÓ¦Sº©    8   donnees/questions/NbrOp/NbrOp 04 Appli questions.csv    ÀI    „      ÉiÄxä5á–ñ‹cml·M    8   donnees/questions/NbrOp/NbrOp 04 Appli questions.json   PQ    ½      ¶À‚»õ“¯=ğx'¯    8   donnees/questions/NbrOp/NbrOp 05 Appli questions.csv    `          W>Ğ­¿äÙ
+dağçû`    8   donnees/questions/NbrOp/NbrOp 05 Appli questions.json   0h    b      ,b§àMQÌ@³Ûs-7àÊ    8   donnees/questions/NbrOp/NbrOp 06 Appli questions.csv     w    Ğ      ¬öyìĞizÈ?)ûû'ö    8   donnees/questions/NbrOp/NbrOp 06 Appli questions.json   p„    S      ´5Uóú¦©² ©Ij°B
+    8   donnees/questions/NbrOp/NbrOp 07 Appli Q1.png.import    °Ÿ    Î       =üJÿ¢
+¹cñ¥€    8   donnees/questions/NbrOp/NbrOp 07 Appli Q10.png.import   Ğ´    Ï       î…gnU¡òpï7ü€$e±    8   donnees/questions/NbrOp/NbrOp 07 Appli Q2.png.import    `§    Î       3ä¹œS<şˆ¸‡ËMòşÉ    8   donnees/questions/NbrOp/NbrOp 07 Appli Q8.png.import    P®    Í       Yl~.è´²ŸVõC ÷    8   donnees/questions/NbrOp/NbrOp 07 Appli questions.csv     µ    
+      Xó–ğ€`(Èo     8   donnees/questions/NbrOp/NbrOp 07 Appli questions.json   °¿    2      4w*‰F%ÍæÅL85—ß    8   donnees/questions/NbrOp/NbrOp 08 Appli questions.csv    ğÓ    É	      s‹SÁ.µÙ°½ßÁŒ    8   donnees/questions/NbrOp/NbrOp 08 Appli questions.json   Àİ    L      Iîâ-ªş¯€¤ù+=‹    8   donnees/questions/NbrOp/NbrOp 09 Appli questions.csv    ñ    5
+      »~£ëiKÅ1á$¿³ë	è    8   donnees/questions/NbrOp/NbrOp 09 Appli questions.json   Pû    `      Dª"T2‚z¦hÔ½8    8   donnees/questions/NbrOp/NbrOp 10 Appli questions.csv    °    D	      ·Ú§…­ü¹5¾B­Ä6    8   donnees/questions/NbrOp/NbrOp 10 Appli questions.json              ™vËy÷û‹Î¢øsÂÍÅ    8   donnees/questions/NbrOp/NbrOp 11 Appli questions.csv    ,    ¿      ÜÃûAŸº¿Êæn„MÊïv1    8   donnees/questions/NbrOp/NbrOp 11 Appli questions.json   Ğ4          cE20i=­ çµ‚lKEL    8   donnees/questions/NbrOp/NbrOp 12 Appli questions.csv    ğE    ¢      jjz$t?† 	(¸Og-    8   donnees/questions/NbrOp/NbrOp 12 Appli questions.json    Q    p      RQk+ÉÓ¸¢Ù¬:%    8   donnees/questions/NbrOp/NbrOp 13 Appli questions.csv    g    µ      ¶áÏKøÓÑÀåf9¢†ÒC    8   donnees/questions/NbrOp/NbrOp 13 Appli questions.json   Ğo          ¡uñë¼ºÉÇÖ&<    8   donnees/questions/NbrOp/NbrOp 14 Appli questions.csv    p    Ú      (ë¼ÌÑı)âîJ›½È `    8   donnees/questions/NbrOp/NbrOp 14 Appli questions.json   P    Ñ      ‘•ÈîOş
+?¢íFÄ    8   donnees/questions/NbrOp/NbrOp 15 Appli questions.csv    0¦    S      :ÔcjIù;Y»c0Ø    8   donnees/questions/NbrOp/NbrOp 15 Appli questions.json   ±    S      ÿ…æÔPµó…Ï‰<ÛâB    8   donnees/questions/NbrOp/NbrOp 16 Appli questions.csv    ğÉ    *
+      °‹Î‚é^ı§qš¾…‚    8   donnees/questions/NbrOp/NbrOp 16 Appli questions.json    Ô    å      ®Ï¥%@úÌ	šãrI²H‹    8   donnees/questions/NbrOp/NbrOp 17 Appli questions.csv    ç    ç
+      ó)Ççìp¶=ä|:‡¡€‹h    8   donnees/questions/NbrOp/NbrOp 17 Appli questions.json    ò    †      óûÚ~ÙBÈ¦Í8¼2}J    8   donnees/questions/NbrOp/NbrOp 18 Appli questions.csv              §@§ÓÎ6#*ó@ûØliÏ    8   donnees/questions/NbrOp/NbrOp 18 Appli questions.json   °    v      àkÉ¡f¿¼|úG¨Çd    8   donnees/questions/NbrOp/NbrOp 19 Appli questions.csv    0+    &      ¹é}fxI“R¢Ò–†Rï[³    8   donnees/questions/NbrOp/NbrOp 19 Appli questions.json   `7    x      ·šè§÷ùHvœ{ÂØo    8   donnees/questions/NbrOp/NbrOp 20 Appli Q1.png.import    pŒ    Î       E²o&ieJ9F]ì    8   donnees/questions/NbrOp/NbrOp 20 Appli Q10.png.import    ¼    Î       %éI)W—4÷‚‡`-D4    8   donnees/questions/NbrOp/NbrOp 20 Appli Q2.png.import     —    Î       ¨ã>ÎQ‹–ÿ«ü9kPóB    8   donnees/questions/NbrOp/NbrOp 20 Appli Q3.png.import    °©    Í       3»åMƒ´ğıÇ-«<“£Ÿ    8   donnees/questions/NbrOp/NbrOp 20 Appli questions.csv    ğ¼    €	      8ò)Èw–<Kcy™rşÎ“K    8   donnees/questions/NbrOp/NbrOp 20 Appli questions.json   pÆ    v      "êi|^|_IãŒèNÒ    8   donnees/questions/NbrOp/NbrOp 21 Appli questions.csv    ğÙ    y	      ×$XKÇ1,çõéIê§jY—    8   donnees/questions/NbrOp/NbrOp 21 Appli questions.json   pã    ú       L´ä‹°ÉğÅÜÑ²Ÿ»    8   donnees/questions/NbrOp/NbrOp 22 Appli questions.csv    pö    )      êxrFH×7aGØ&Zbè    8   donnees/questions/NbrOp/NbrOp 22 Appli questions.json              wõ(tãy*Tª×3âÉud    8   donnees/questions/NbrOp/NbrOp 23 Appli questions.csv    0    
+      úè€ÛÄ+5Ä¼SŒ¾Úè    8   donnees/questions/NbrOp/NbrOp 23 Appli questions.json   À     /      ™W,%•­{1vş¤tRO    8   donnees/questions/NbrOp/NbrOp 24 Appli questions.csv    ğ5    *
+      {Ği)bpö€÷ßEu    8   donnees/questions/NbrOp/NbrOp 24 Appli questions.json    @    =      'Ø)¤bMæJ®öÄ]ô±8    8   donnees/questions/NbrOp/NbrOp 25 Appli questions.csv    `S    ì	      ğêÅ«c4Z~}lKGŒ    8   donnees/questions/NbrOp/NbrOp 25 Appli questions.json   P]          ƒdâ7–gIÒòîtÈ5    8   donnees/questions/NbrOp/NbrOp 26 Appli questions.csv    `p    ’
+      ùP³>^
+´!F9q­GŞ    8   donnees/questions/NbrOp/NbrOp 26 Appli questions.json    {    ª      ½îQfÓ=›bRk6öQ    8   donnees/questions/NbrOp/NbrOp 27 Appli questions.csv    °    õ	      „EË[­`ĞaGeŒ¶ÈÇ    8   donnees/questions/NbrOp/NbrOp 27 Appli questions.json   °˜    Ë      ‘ùÍËÆÉğ°f.}Ùd¿    8   donnees/questions/NbrOp/NbrOp 28 Appli questions.csv    €ª    Ä
+      (T´Àî ¸¥Y´Óg:ûŠÄ    8   donnees/questions/NbrOp/NbrOp 28 Appli questions.json   Pµ    ©      0LÙÿ¦Îü ä›    8   donnees/questions/NbrOp/NbrOp 29 Appli questions.csv     É    Ü      Ã3)[bFîK³êÕK~‚I    8   donnees/questions/NbrOp/NbrOp 29 Appli questions.json   à×    „      «îmF¡Ø1=îÕ¥fî    8   donnees/questions/NbrOp/NbrOp 30 Appli questions.csv    pğ    L
+      éx"Ğ¢¨7å—™î     8   donnees/questions/NbrOp/NbrOp 30 Appli questions.json   Àú    l      Y‹üN¼:$›%Ü˜3;    8   donnees/questions/NbrOp/NbrOp 31 Appli questions.csv    0    ¤      :dá){†1u7#S²_ËJ¸    8   donnees/questions/NbrOp/NbrOp 31 Appli questions.json   à          B¿Ân‹¶Ö§%é°a€)®    8   donnees/questions/NbrOp/NbrOp 32 Appli questions.csv     4    ÷      Øã1¸'ˆrÔ.G|º¶±    8   donnees/questions/NbrOp/NbrOp 32 Appli questions.json    C    â      z`Äû÷b7gôõ’7D†p„    8   donnees/questions/NbrOp/NbrOp 33 Appli questions.csv    ğZ          Êg–¢nwĞ;¢ÜEcØ    8   donnees/questions/NbrOp/NbrOp 33 Appli questions.json    j    î      A¡E°Šuí,Ö¿&       donnees/rappels.json    ğy    Ä      A¥ÜR¥QÿÛ1CŞû®       donnees/reglages.json   À    iv     ½
+”²2ÓFRäœ25m”ş8       donnees/saisies.json    0ø    û      Ş„†}	‘>.‹F³†}Íjœ       donnees/textes.json  a,    G£      œ:6¤&Ô‡fº·çÉõ       donnees/tolerances.json €©    1*      ±‹íhD÷Æ·/¼(şûù       donnees/videos.json ÀÓ    µ'     Ô©¦äŠéÜÀt       icon.svg    Ä3    „       vçTì•òpwl"HŠi       icon.svg.import @Ú!    Á       Iæ6+ªCÕ~\*¶|G*        images/enseignant-ur.png.import ÀÌñ    É       ¡ (.hCgédAÄ×?C    $   images/epoques/babylone.png.import  Íñ    Å       ÇÛE6¤ÁêL‚Fu$fO    (   images/epoques/bagdad_12e.png.import    `Îñ    Ç       4{–¬‘­<ğWÉ<áo    $   images/epoques/bagdad_9e.png.import 0Ïñ    Æ       µ¹Nüåt…zï¥'±®    (   images/epoques/bagdad_an_mil.png.import  Ğñ    É       «¾öÛá×*N	½Ÿàı        images/epoques/inde.png.import  ĞĞñ    Á       *ób‚&ß‹Ë`Â{    (   images/epoques/mesopotamie.png.import    Ññ    È       9ğ?€7¦aàS,ÃRT_    (   images/epoques/rencontres_a.png.import  pÒñ    È       ²Ç¯qV:"È†‹ê;Jû    (   images/epoques/rencontres_b.png.import  @Óñ    É       ¡?ÊÚªmm¶µ^÷ó        images/intro_logo.png.import    0~     Ç       Œ?¢Œ´SMn´–8Qğ¯Ÿ       images/portraits.png.import Ôñ    Æ       ÀÖÜ„†@’H+$ùİnù    $   images/visages/artisans.png.import  àÔñ    Å       Î¥f„bZ,z2à2^hÕ        images/visages/forge.png.import °Õñ    Â       ÙVw½×]
+ õıcÙ×­    $   images/visages/savants.png.import   €Öñ    Ä       EÎ™=ºİÊbÍvl½    $   images/visages/voyage.png.import    P×ñ    Â       56ş˜Dm‚²½£Ñh´       project.binary  4    ÿ      toê¿‰ÿ´`º|^BÔßº       scenes/circuit.tscn.remap   €T3    d       Bá^ÈğŸ„*‰bîÎ»2n       scenes/demarrage.tscn.remap ğT3    f       +hçÌf†-Ø`bhó       scenes/intro.tscn.remap `U3    b       ‹˜Ë%­Æ‹eí*±ÿ,`¡       scenes/monde_alg.tscn.remap ĞU3    f       F*iØ„ºÎ,ĞîŒá¯        scenes/monde_nbrop.tscn.remap   @V3    h       §ä±c¤4ª™¿±ZC\    $   scenes/place_centrale.tscn.remap    °V3    k       áÄ% ]ˆÕ LXÀ€ÛV       scenes/village.tscn.remap    W3    d       ˆ—#bôÔyÂ-0L³óş/    $   scripts/autoload/donnees.gd.remap   W3    3       ²í98]—¿HĞ•        scripts/autoload/donnees.gdc     —"    (
+      ÑF˜„{gé.™,åk        scripts/autoload/etat.gd.remap  ĞW3    0       éØB-F÷_G¼Îo+ÀÊ       scripts/autoload/etat.gdc   0¡"    g*      ‡G8ì`ÄzTö¨y|    $   scripts/autoload/reglages.gd.remap   X3    4       ²™cô‰hLwö~s˜m*>        scripts/autoload/reglages.gdc    Ë"    V      C
+d¥NÇÂ(¤ß/o        scripts/autoload/suivi.gd.remap @X3    1       ãé%¼Š@A7³AFdïßÊ       scripts/autoload/suivi.gdc  àŠ    ã£      æ‘¨Í
+J¨2i     $   scripts/autoload/textes.gd.remap    €X3    2       åÛ/‹¿"ÿ÷jÙ       scripts/autoload/textes.gdc @n#    %      ¥ª`×Öór<İıÌÔW        scripts/buggy/buggy.gd.remap    ÀX3    .       køo2Fab–›×TA¡Ø       scripts/buggy/buggy.gdc pq#    …e      ¹T¿+–N`SjPMåË    (   scripts/buggy/buggy_affichage.gd.remap  ğX3    8       Ğ¯_-<ÂüEš8¯Ñ    $   scripts/buggy/buggy_affichage.gdc    ×#    ¾       öüèù¥ºK©ôœ¼¸     $   scripts/buggy/buggy_effets.gd.remap 0Y3    5       k‚)¬;,Ôöâó>ØE¨        scripts/buggy/buggy_effets.gdc  Àí#    G7      4BÈ~zõ—ˆÕµò1ÎŞØ–    $   scripts/buggy/buggy_modele.gd.remap pY3    5       $
+çÈå¦ÕàÒÛ`Éw        scripts/buggy/buggy_modele.gdc  %$    vW      Ãà©‚_Û]ÈˆëUğmïø    $   scripts/buggy/buggy_sons.gd.remap   °Y3    3       ùs‘ˆÍòm`¬®n<şŒó        scripts/buggy/buggy_sons.gdc    |$    ¹      ôÅØ…yv·ÑÖœQß    $   scripts/circuit/accident.gd.remap   ğY3    3       5-¼F˜—,>sB6        scripts/circuit/accident.gdc    P–$    )      a¥‰Õ½hvµN óåÛÙO    (   scripts/circuit/bulles_pilotes.gd.remap 0Z3    9       FX„…EìªvWºZ\Ã    $   scripts/circuit/bulles_pilotes.gdc  €´$    f      ÎYì”#ô%€jÏí•±:    ,   scripts/circuit/chantier_circuit.gd.remap   pZ3    ;       «fZ^«¼™ä±p2{âòB    (   scripts/circuit/chantier_circuit.gdc    ğÂ$    =5      ñS«‡.ˆÆc£!>áŸº    $   scripts/circuit/circuit.gd.remap    °Z3    2       ãC‚C.Œö QùÂ×       scripts/circuit/circuit.gdc 0ø$    mI      c§òr™Tw)ı©—J    (   scripts/circuit/circuit_dunes.gd.remap  ğZ3    8       [[å6Q®kKÙÓmfƒÅŠ    $   scripts/circuit/circuit_dunes.gdc    A%    Êp      ×ø¼çv¢Ò“{;l€"´    4   scripts/circuit/circuit_dunes_commun.gdshaderinc    p²%    ¡#      ’ä–»$ÁôY—D'¿    ,   scripts/circuit/circuit_dunes_doux.gdshader  Ö%    µ       âô°‰è{ıï®l½pé†    ,   scripts/circuit/circuit_dunes_toon.gdshader àÖ%    Ï       şCf†’y“''
+LaC6á    0   scripts/circuit/circuit_sol_commun.gdshaderinc  °×%    ­      LqÂïÆ}6‰s~`xø    ,   scripts/circuit/circuit_sol_doux.gdshader   `ï%    ²       /2àÉvúµi\M4¨Cğ    ,   scripts/circuit/circuit_sol_toon.gdshader    ğ%    Ì       °·wW•’‰Y“Ñ`Á"Ì        scripts/circuit/course.gd.remap 0[3    1       ‡±° Õ	,d²H>       scripts/circuit/course.gdc  ğğ%    á<      ‡Ğ˜Ñ\2‘Æ%{¯øc´    (   scripts/circuit/decor_circuit.gd.remap  p[3    8       q{¯«}•™Æh`)¸_Âu°    $   scripts/circuit/decor_circuit.gdc   à-&    X:      åMîÖ_‘xÂ%	h    (   scripts/circuit/decor_dunes.gd.remap    °[3    6       Ó£¥¤Dx-­š]“î§†        scripts/circuit/decor_dunes.gdc @h&    ¾Y      "ŒtêÙ›†£ı¿´Ç"€l    $   scripts/circuit/fantome.gd.remap    ğ[3    2       Í8t>_z8‚LÄÈ       scripts/circuit/fantome.gdc  Â&    æ      ‡¥¸ı`Ø¹g-Ğş}A¨;½    (   scripts/circuit/horde_rhinos.gd.remap   0\3    7       tå¾bJÅ}ZÇ–uÚkv    $   scripts/circuit/horde_rhinos.gdc    ğÎ&    é8      c™Àù‡M¨{˜Ê’ÑÈ˜S    $   scripts/circuit/pilote_ia.gd.remap  p\3    4       ÓúTç"ÔÙ…MOXHMN        scripts/circuit/pilote_ia.gdc   à'    İ      Õ~`O±c©Wè¿ü“Â[Ä        scripts/circuit/piste.gd.remap  °\3    0       Ûôtrøh$*R‘L7b&§	       scripts/circuit/piste.gdc   À'    w:      )ÿÃ‚]ˆyÊ-lÎŸ/„    ,   scripts/circuit/poussiere_dunes.gdshader    @V'    0      C¦¡ SG®®]1†¢à³    (   scripts/circuit/relief_dunes.gd.remap   à\3    7       Óö‘…Ä)´/*à,lq    $   scripts/circuit/relief_dunes.gdc    p\'    d      KqSÔšâ°?j8cNu    (   scripts/circuit/sol_circuit.gd.remap     ]3    6       Ísğ;’ËÛ%IXÇgøş        scripts/circuit/sol_circuit.gdc àw'    /      -Ô™± §Æ9_&·øLL    (   scripts/circuit/sons_penalites.gd.remap `]3    9       —ÃX‚c*h™ÖÀùé&ô    $   scripts/circuit/sons_penalites.gdc   §'    à      Zq2,’_ÈJEœÈ.kz    $   scripts/circuit/vehicule.gd.remap    ]3    3       ª¹uö<éÃªÂub—á*T        scripts/circuit/vehicule.gdc    à³'          ÖM¼HqÆG@ï hÕ¦
+º™    0   scripts/circuit/vie_dunes_commun.gdshaderinc    ğÉ'    ï      öÕb°²ntÅçŒä°Ša±    (   scripts/circuit/vie_dunes_doux.gdshader àÛ'    Ù       ™ÃHŞd‡5@“i½ˆvü    (   scripts/circuit/vie_dunes_toon.gdshader ÀÜ'          ·$›Å-í=ÔÜY·×'Nğ    ,   scripts/interface/atelier_circuit.gd.remap  à]3    <       *ŞúSœŸ¯‹É”Ã´ô®    (   scripts/interface/atelier_circuit.gdc   Ğİ'    î      $q‹`¯ÕåîÜr¨ÄPš»    ,   scripts/interface/bouton_derriere.gd.remap   ^3    <       Î<'T°è­¸ä¾Û‹21Å    (   scripts/interface/bouton_derriere.gdc   Àñ'    õ	      *¤@«Šc|_	íwTÿL	    (   scripts/interface/bouton_saut.gd.remap  `^3    8       d:¬xË,ºtÄ´£‚FêC    $   scripts/interface/bouton_saut.gdc   Àû'    $      Ş×~{soò| | 1ØÑ    (   scripts/interface/brouillon.gd.remap     ^3    6       öuæ>_ÉÛ©îD6.[ß        scripts/interface/brouillon.gdc à	    ĞH      ’’ ·Æ­3´âEøL3©    $   scripts/interface/cadre_ur.gdshader  Øñ    …      òJ÷ø%#Nš¸·]ÉÉ}V    (   scripts/interface/demarrage.gd.remap    à^3    6       áv%XqÍ+‹"hÈŞ%        scripts/interface/demarrage.gdc  D    Ón      rr<ƒ—®¾~ìôm†»ôr    ,   scripts/interface/droite_graduee.gd.remap    _3    ;       ¯j".àìBYzçdÜ‘    (   scripts/interface/droite_graduee.gdc    0v(    È      7×ÛkøFìÈNSîUm    (   scripts/interface/fete_village.gd.remap °~    9       ş<hÑÖæXÁ¹œ®#Ë’    $   scripts/interface/fete_village.gdc  E    9      ø(&§[p¸B«JÕ±Ç    ,   scripts/interface/fiche_competence.gd.remap `_3    =       ; ´?=ƒãÜ’`Ä(    (   scripts/interface/fiche_competence.gdc   b    {ó      Gã¥'Ô¦ˆƒä`_f1Ö    ,   scripts/interface/fiche_grand_test.gd.remap  _3    =       ˆ@ÅøIùïKóDØi¹ıË    (   scripts/interface/fiche_grand_test.gdc  €o    E!      B8P3õUØï3,Ûï&ˆĞm        scripts/interface/film.gd.remap à_3    1       ÓÌØD#¤n£kï¯¼´ÿÔò       scripts/interface/film.gdc  p )           ¥ï·G™t&t¸i·TToT    (   scripts/interface/icone_habit.gd.remap   `3    8        ÿ¨$:¥&tÊŒQœù¨    $   scripts/interface/icone_habit.gdc   p®)    5$       ça·—ƒsZmš"\Å    (   scripts/interface/intro_logo.gd.remap   ``3    7       iI¬ã4x«PMMóû—2s    $   scripts/interface/intro_logo.gdc    ğ‡5    î      îHÏ€2ª_¤|b-­ÙH    ,   scripts/interface/joystick_tactile.gd.remap  `3    =        &8³/Lãsdø
+•Œ~ßF    (   scripts/interface/joystick_tactile.gdc  ã)    „      P3Ë_rÈ‘Öi7Z    ,   scripts/interface/lecon_horlogerie.gd.remap 0#    =       O;¦}>_Şİ$ô_ùE    (   scripts/interface/lecon_horlogerie.gdc  €    ­      Ü!õÓ ¤Ù ‡½Ø„n^    0   scripts/interface/portraits_epoques.gd.remap    °Úñ    >       E* fZõÆ_]wzqHaå    (   scripts/interface/portraits_epoques.gdc ğÚñ    ç      ƒü’çº(úk;,º[òg,    (   scripts/interface/reflet_logo.gdshader   ë)          ë L(ƒ«GÑÑ¬ckŸô    ,   scripts/interface/saisie_fraction.gd.remap  à`3    <       š~…¢¶”£èÂwwüÈ>    (   scripts/interface/saisie_fraction.gdc   °í)    ı`      ƒíRyèÀ~ëñƒ Ô[C    (   scripts/interface/saisie_web.gd.remap    a3    7       ¶A|g·G0&ùÀQ)†    $   scripts/interface/saisie_web.gdc    °N*    r      3‡„¥x\$5†Ş.&    $   scripts/interface/stand.gd.remap    `a3    2       öLÂ°±0 aM„Œ´       scripts/interface/stand.gdc 0]*    ·      1"bBv9ÈWÂ Er    ,   scripts/interface/tableau_rangs.gd.remap     a3    :       wC‡XDÿjBËãD¹'¤    $   scripts/interface/tableau_rangs.gdc ğw*    c      seST<¨²áP4ã¡<èFÒ    (   scripts/interface/texte_maths.gd.remap  àa3    8       Ù8dšøMİqÁp>ìö    $   scripts/interface/texte_maths.gdc   `*    k      ‰ı+|Õu*^ƒè‚€    0   scripts/interface/visite_horlogerie.gd.remap    @    >       %ŞÓ-Y¦mâRÜ    (   scripts/interface/visite_horlogerie.gdc ÀÍ    ~9      „¹«YQ3s:ßÜiaæ        scripts/monde/allure.gd.remap    b3    /       ¸ê†åqÊotœ8ÍF       scripts/monde/allure.gdc    Ğ+    2Œ      SUÜ{ÿ >y®èpÉ‡z        scripts/monde/animal.gd.remap   Pb3    /       µñ/ƒ3Ô€bŠ.       scripts/monde/animal.gdc     ³    :»      oËC:ÿuï5o'    (   scripts/monde/appuis_marches.gd.remap   àæñ    7       )ÍàOÎCZò şj='x    $   scripts/monde/appuis_marches.gdc    à    ÿ      §3‰Ô!ó»­÷Kÿi±    $   scripts/monde/atelier_3d.gd.remap   Pò    3       DŸß4áÍgı5n
+¤ºç Ü        scripts/monde/atelier_3d.gdc     Ì     Q     (¢céúqë›3°    (   scripts/monde/atelier_visage.gdshader   0©    m      ©°éŒt³,ŞÉoÌ:&ó        scripts/monde/avent.gd.remap    0B    .       ¼–6Â¹wU9”½V`Zeü“       scripts/monde/avent.gdc Pê    ÕW      Í§u»Ÿ"¤ça>	ÚÓ}'i        scripts/monde/bijoux.gd.remap   €b3    /       ~Ã`^O…ò!"û
+.ä       scripts/monde/bijoux.gdc     ¢    ¶+      NAÓ† )á×ã%.ô¾    $   scripts/monde/bousculade.gd.remap   °b3    3       ¸=	}@v+Ê¨Ì~t*        scripts/monde/bousculade.gdc    €M,    ª      ‘S‚‘S[&³ò»ËÎZ’        scripts/monde/bruits.gd.remap   ğb3    /       ïÁdÙÂ¡ûÑ:Ğuµce       scripts/monde/bruits.gdc    0l,    {6      3n,Ë	Õßäö®É!¡£„    $   scripts/monde/bulle_parole.gd.remap  c3    5       ½°Ì«xS^Íõé,Tòæ$        scripts/monde/bulle_parole.gdc  °¢,          %—Ì \ŞM`Õ@E	‚9       scripts/monde/cadeaux.gd    04.    O+      ¦]ÉÓåON,÷ÎàS!Ö³    $   scripts/monde/carrefour.gd.remap    `c3    2       GêûlÌ³°>|ÕYÏ       scripts/monde/carrefour.gdc     /D      öuóx]&¢'?¤K/gÊ        scripts/monde/chantier.gd.remap  c3    1       áéuzõ³h;G€yãÊ!ì       scripts/monde/chantier.gdc  pé,    \      °ëbâü‘7<ò„¶«‘¨    $   scripts/monde/chapitres_mi.gd.remap ã    5       Ûâç•A›‘™eX_ñPH        scripts/monde/chapitres_mi.gdc  p#    ’¿      vt*„Q4ĞªZëwN¯QJ*    $   scripts/monde/cheveux.gdshaderinc   Ğû,    Å	      Äâ\WO¯$Ô?|¸×ı    ,   scripts/monde/cheveux_commun.gdshaderinc     -    ©      ˜d§ jY¡d"9ËàG^„    $   scripts/monde/cheveux_doux.gdshader P-    ¸       ct›BÙMäm4”3º    $   scripts/monde/cheveux_toon.gdshader -    æ       G‡òŠzï¬ÅâÚ¥U    $   scripts/monde/compagnon.gd.remap    àc3    2       ès¿ö¤ò@¹ H‹<Âµó       scripts/monde/compagnon.gdc Ğk    O6      37Ú¬Pk¯—¥§J        scripts/monde/contour.gdshader  Ğ4-    r      P¢j‘]§×€£¯ùXGŞü    (   scripts/monde/cour_horlogerie.gd.remap      8       Ïø¤’ş÷Ú‚¦@çNÜ?    $   scripts/monde/cour_horlogerie.gdc   Pã    À       >¢²#Ì=‹Øü Uğéß9ˆ        scripts/monde/decor.gd.remap     d3    .       yÄ—ãI ¥(ºõØˆ÷       scripts/monde/decor.gdc P    ¡      ·K£L¿ ã½—·ó#6W    $   scripts/monde/decor_bagdad.gd.remap Pd3    5       NÃÓX^™hî³ õ7¨“Z        scripts/monde/decor_bagdad.gdc   ½-    —3      ,¡X$ôH÷3Ã«B     $   scripts/monde/decor_epoque.gd.remap d3    5       Yyüíb¹óN¸Å        scripts/monde/decor_epoque.gdc   ğ-    Á=      fò¶àÏR¿å÷Î´fº         scripts/monde/drape.gd.remap    0ò    .       R‘HKÀ2ª•y˜j+ÍÅ4¿       scripts/monde/drape.gdc `ò    [      95ı“¤ï¨¼¶Šw·¼1–]        scripts/monde/drape.gdshader    À•ò    ”      H|c/0ZÏoÔÿ^LT       scripts/monde/eau.gd.remap  Ğd3    ,       ª* ¡U“4í‡‹†J2¬|G       scripts/monde/eau.gdc   p..    u'      c	RWjÒYı¢à~WJ:Ì       scripts/monde/eau.gdshader  ğU.    A      „ºœ"µäõhˆ¼d²b    (   scripts/monde/ecole_du_temps.gd.remap   ¶    7       À_ƒ“Œ‰ï|Ìh¬Çï    $   scripts/monde/ecole_du_temps.gdc     7    l~      ÑÂæ²E`ƒ©¼ù€.Ç    (   scripts/monde/enfants_hiver.gd.remap    P3    6       _Û¹”¼Fâû–¾Rì|šk        scripts/monde/enfants_hiver.gdc      ¢*      ƒâƒ@f`ÿ<’ºÖTJô        scripts/monde/epoque.gd.remap    e3    /       ¼ø¢¢$¸×ì@ğğJÏ       scripts/monde/epoque.gdc    @\.    U
+      8[ã¹Îy'qŞ€º6uü    $   scripts/monde/expression.gd.remap   `œò    3       †\”òÏÛ„×ByPäæ±ƒ-        scripts/monde/expression.gdc     ¤          “pg"˜Ê+y¬×¦à        scripts/monde/faisceau.gd.remap 0e3    1       ˆ4$PP+¿óÊ²Øç`»]‘       scripts/monde/faisceau.gdc   f.    ú      İ*LU|ö&÷*Šg       scripts/monde/feu.gd.remap  pe3    ,       Ìğ(Ë‰Ù_Ü„Pµ|§o8Ñ       scripts/monde/feu.gdc    r.    •      XU¦rh ÇÆplç~æó    $   scripts/monde/feu_de_forge.gd.remap  e3    5       »‰	5A@ÕÈíeI·tÉ        scripts/monde/feu_de_forge.gdc  @Š.    ¯      å›'¬Îİì­†mÁ¥Ş    $   scripts/monde/figurines.gd.remap    €Z    2       ıë»–èZÛ¦3œw3Vº       scripts/monde/figurines.gdc `B           ®$,OÕœôiä;aä¥        scripts/monde/flamme.gdshader   ğŸ.    ¤      ˜X©Ù¢€_sH‚îÏÙŞPN    $   scripts/monde/flore_epoque.gd.remap àe3    5       q:Îz¥RîÇõcêĞØZ        scripts/monde/flore_epoque.gdc   ”    ê=      èµÔŒQ38¡xÖºlô)        scripts/monde/forgeron.gd.remap  f3    1       ‚sıÒ™š‘¡†iW‚„vÏ       scripts/monde/forgeron.gdc  `ì.    T/      ñÆø‚1@Ô$ÄgôG#p        scripts/monde/formes.gd.remap   `f3    /       Êí£pÈrD¿µ	äê[       scripts/monde/formes.gdc    À/    ¾#      ·”i‡ÜŒb	?Ñc         scripts/monde/habitant.gd.remap f3    1       ÷²µYı€ùJë>_›\       scripts/monde/habitant.gdc  Ğœ6    xZ      3-ÚySyà¼§°&Jæ7kØ    $   scripts/monde/hiver_place.gd.remap  ê    4       ; ”Æ*Ëp¦:jf]½¿        scripts/monde/hiver_place.gdc   €Ğ    ‰      N®œ*‹¶Šbf
+¹_@	û        scripts/monde/horloge.gd.remap  Ğf3    0       }j@«ü&¬TûÜ8íWdÚ       scripts/monde/horloge.gdc   Pœ/    Ë      äËüíà”ß
+kÖö%Ï    $   scripts/monde/interieur.gd.remap     g3    2       KgŸàï$J]cÌ       scripts/monde/interieur.gdc  ¨/    È0      Š„	›Å¿Jní“WÎvkÚ’    $   scripts/monde/jeux_neige.gd.remap   `    3       ™G–ÿËaÛ×ìÛÀ²ÿø        scripts/monde/jeux_neige.gdc    °Á    ¤F      æY³ [*Ø~&UÌ%F€l7    $   scripts/monde/lieu_circuit.gd.remap @g3    5       îÑªNI½F2p‹…O        scripts/monde/lieu_circuit.gdc  ğØ/    ğS      É  —£ˆåî­XËùN        scripts/monde/lumiere.gd.remap  €g3    0       „ÒrŒã­¡+4Tk ®        scripts/monde/lumiere.gdc   ¬    \      ~ÁJô•~„ã‚ºÅ#*w       scripts/monde/mage.gd.remap °g3    -       ”£E‹ĞÌÇL?ŠQ
+=wªz       scripts/monde/mage.gdc  P÷6    @       Æøäê9Ş²¯Tï`Dd¸    (   scripts/monde/maisons_bagdad.gd.remap   àg3    7       eÍpŞaÏ”µõ˜^óJÃ    $   scripts/monde/maisons_bagdad.gdc    @q0    c‚      áßØÊšgÛ‘ïAVš    (   scripts/monde/maisons_epoque.gd.remap    h3    7       {$ÉJç˜±×X´­Œ+Vy    $   scripts/monde/maisons_epoque.gdc    °ó0    œ€      G³4‘é‚rªâp»oŸ    (   scripts/monde/maisons_place.gd.remap    `h3    6       É¡¦.¦Ä)Œ°n}tß2        scripts/monde/maisons_place.gdc @á    ô@      ‰é¶Õ)<ºãò”İŞ~        scripts/monde/meteo.gd.remap     h3    .       ¸Èƒæ÷oOîO³q¨+       scripts/monde/meteo.gdc 0     Ës      âõ:d2ğñ	†ò	Jb	1        scripts/monde/monde_3d.gd.remap Ğh3    1       
+Ù]¢ŠÚ¹DPn­ºI¿h       scripts/monde/monde_3d.gdc   c    (½      ñSïÎÃBöª	”_—ëE’Ğ    $   scripts/monde/monde_nbrop.gd.remap  i3    4       i²¥¼‚ê˜‹ífİø»x¥        scripts/monde/monde_nbrop.gdc    Â2    ^%      ¼›ØúÃO; ˆJ<        scripts/monde/musicien.gd.remap Pi3    1       ;¿#úà,~¹$’c±"       scripts/monde/musicien.gdc  €ç2    a&      ùO¢“üGœae­•¤¡c'        scripts/monde/musique.gd.remap  i3    0       ñ«(wìÓ?ŠªÙ„Ğ       scripts/monde/musique.gdc   ğ3    	      ’å¦ôŸ_°/EuödQ$        scripts/monde/nature.gd.remap   Ài3    /       Æ]çï†M.÷êÄI…ú„       scripts/monde/nature.gdc    À…    +      ÉØ&8ƒkÇf¬.1    (   scripts/monde/nature_commun.gdshaderinc `±    î      ˆ0F¿"ï}ÚDú[“(    $   scripts/monde/nature_doux.gdshader   -ú    £       AÈÎe}Ù¿`…Õ8î	 ¾    $   scripts/monde/nature_toon.gdshader  P·    Õ       ^èçÀÌÙÅÙ«Dµ¾&×*       scripts/monde/noel.gd.remap 0¶    -       \ü—²ğÀ®b’1âk©Ö       scripts/monde/noel.gdc  ğ~    =7      ÿ%&)Œ¬G³ÃÃÇ˜¢½À9        scripts/monde/objets.gd.remap   pM3    /       J°ÜÙÖ{ñ“`Raë-Ñ       scripts/monde/objets.gdc    0¸    Û1      a)ORH¼sv"RŒê]í°    (   scripts/monde/objets_portes.gd.remap    L3    6       ÎüDv*®r\Ÿko[A        scripts/monde/objets_portes.gdc P6    U‰      Ï¼¤±Cî:†ÿş‰ãîÃ    $   scripts/monde/personnage.gd.remap   N3    3        Ë9ØsB;ÅñÙ«Ë
+        scripts/monde/personnage.gdc     Z    yq      ¦ÖT5ea®SÖFâàY    (   scripts/monde/pieces_horloge.gd.remap   €Í    7       ã ·¹¶³ñİzÛÎÈ© øb    $   scripts/monde/pieces_horloge.gdc    P¶    /      ‘;&v-˜Ûüç©ºaÔ>ú        scripts/monde/pigeons.gd.remap  M3    0       Æ.+¥ÓßŞï‚Ä4W§       scripts/monde/pigeons.gdc    ú    Ô*      Ù–•ND&ß±ÀYæs9    (   scripts/monde/place_centrale.gd.remap   °O3    7       ñöiYÖ;Şö“'	Õ    $   scripts/monde/place_centrale.gdc     ß    X       F¥À¼0úé¢½uÏÄ    $   scripts/monde/plan_village.gd.remap  M3    5       |œÅlğ»bÈ“=h        scripts/monde/plan_village.gdc  `ú    `>      Q»1¸EoN°hvØ²İ        scripts/monde/poings.gd.remap   €O3    /       Éğ`öxÓéãÍ@ªÅø‚­       scripts/monde/poings.gdc    €1ü    ÿ      è`ˆõÒå:,Nºv‰n?        scripts/monde/poissons.gd.remap  O3    1       p#bıŠ~FãÈ0À×æŞ³       scripts/monde/poissons.gdc   ü    D      ¦ÚáçïÑl;x½ìC“    (   scripts/monde/pose_acrobate.gd.remap    ĞL3    6       O¢×Ã/ésiìgÀŞúâ        scripts/monde/pose_acrobate.gdc àíù          ²rtÉ5G=h6Zg	\    $   scripts/monde/pose_bras.gd.remap    @O3    2       FÜ™D ñ±İğĞîo       scripts/monde/pose_bras.gdc P"ü    9      ieZO›Xtß°Æ\Ÿml        scripts/monde/rudolph.gd.remap  0    0       *òp&œÂúp@€æ{Ây¼       scripts/monde/rudolph.gdc   °    y      Èh5ôƒæx9%¸|”Âìn        scripts/monde/sable.gd.remap    @M3    .       Ç1¡³Ï*íÉ•Rj 0'       scripts/monde/sable.gdc Ğ-ú    é3      ¦wÃ%ŸÇÿà
+—2§1)    $   scripts/monde/sable_porte.gd.remap  @Ğ    4       “‚¨3^ZÂÙRH±p°M¦        scripts/monde/sable_porte.gdc   `¶    Õ      2ÄX1”¿Ëª|‘H˜¿”    $   scripts/monde/salve_fete.gd.remap   àa    3       5ï"ÖãÖ¡¶jß±¸&        scripts/monde/salve_fete.gdc    3    C.      ÉbÖÈvş*üßIşkQÚ    (   scripts/monde/scribe_ancien.gd.remap    €N3    6       6k²TaW´j¿Ûf°ü        scripts/monde/scribe_ancien.gdc ü    	      (òÔUbüØ,ƒ.E3    $   scripts/monde/skate_volant.gd.remap ĞD    5       §r„>RÖ/EOVUh¹÷=        scripts/monde/skate_volant.gdc  P    r@      GË†:.^cõ’oÉ¢ú´ô        scripts/monde/style.gd.remap    àM3    .       `>¥öëë,Æåoœa0       scripts/monde/style.gdc P    9      Ü¯JÌ  }ººêÂ*J­X    $   scripts/monde/tape_du_pied.gd.remap ÀN3    5       TÇŸñÛe[Öûóò–        scripts/monde/tape_du_pied.gdc   	ü    Q
+      Ó}d.”	›ÚCs½A˜XôÂ        scripts/monde/tissage.gdshader  @    	      ÌÙ%¹Å…4âÛ¥        scripts/monde/vent.gdshaderinc  ğûù    ¦      Ì}ø1fÉ³`¥q,        scripts/monde/village.gd.remap  PN3    0       =ÿ…p=”ÿ8öò+b¨j       scripts/monde/village.gdc   ğÑ    Ë      V3–ûB‹#„ßeTÿ}    $   scripts/monde/visage.gdshaderinc    -ü    ì      Ã§æ2/…(Ïª0ò,6Éñ    $   scripts/monde/visage_doux.gdshader  €,ú    Ÿ       ±_ûxJ`õÄÎ•ŞmÈ    $   scripts/monde/visage_toon.gdshader   6û    æ       DgÍQ¾c‚uôYÙbÁf    (   scripts/moteur/administration.gd.remap  0Q3    8       Kvézú‰¬ÿOëŸóƒ    $   scripts/moteur/administration.gdc   Ğ‚          Fæç™Y…7fËLeñ·€"¢        scripts/moteur/algebre.gd.remap pP3    1       !9=oÅ™ÑÂ‰ádƒ       scripts/moteur/algebre.gdc  °’     ¬_      „tFWŸO·0¦Àw4d»    ,   scripts/moteur/changement_pseudo.gd.remap   pQ3    ;       ÉÂÉ˜PgåØ±ıXò›    (   scripts/moteur/changement_pseudo.gdc    $!    Ô      s3ä‰ríæ¾0©R‚ˆL.ò    $   scripts/moteur/code_buggy.gd.remap  °P3    4       D¶_…x»H´³wj‚Ær        scripts/moteur/code_buggy.gdc   `ò     6      ıoq›‘ê6 Å·îÒAk    $   scripts/moteur/code_essai.gd.remap  S3    4       ›­#íîÚÎ—í4¥ç–P        scripts/moteur/code_essai.gdc   "    5	      ËŸYøÒ-‚Wñqga:İİ±    $   scripts/moteur/code_sauvegarde.gd   €_.    h|      ïÀèÆ:ÍŒõ$ñÄmŸ    ,   scripts/moteur/collection_avent.gd.remap    p    :       ÚES¦iéòé?÷~Ñõ    $   scripts/moteur/collection_avent.gdc ÀZ    ¤&      ÑV¤â}¸¿MEŞF$æ    (   scripts/moteur/compte_ecole.gd.remap    ğP3    6       ¬]n,¥>Ï)âÒûÜ        scripts/moteur/compte_ecole.gdc  ÿ     c      ­µÈ&x^ŞÏ±ıìz        scripts/moteur/droites.gd.remap @T3    1        Ç E¦Ùq½E€rÂÂ       scripts/moteur/droites.gdc   u"          ®!u°PÌxêYxVÀ.,u    ,   scripts/moteur/exercices_varies.gd.remap    œ    :       ”$ŸœUÉ&r[ŠJì[$    $   scripts/moteur/exercices_varies.gdc Ğ    ½      Z+]&„º_kÔ;qR8@„    $   scripts/moteur/garde_robe.gd.remap  °Q3    4       KĞ/›Ù[Bd\ıÁÈOçç        scripts/moteur/garde_robe.gdc   ğ)!    ¹      ù¦;IG‰Î~¢…~@÷õn        scripts/moteur/gemmes.gd.remap  àR3    0       %…¸—éZ9 _°õ\ïœ·       scripts/moteur/gemmes.gdc   Û!    ò&      ¶şt|“ª9¬à°3Ã;°    $   scripts/moteur/grand_test.gd.remap   T3    4       g]˜t”*˜Èpx3-;mÖ        scripts/moteur/grand_test.gdc    U    ^      tØÊôïÊjØ¿k¹©î    $   scripts/moteur/lien_partie.gd.remap ğO3    5       ­|>®^¥XL‡|ùÑáÛŒ        scripts/moteur/lien_partie.gdc        0      8Şš2fÎé Jå›Ù[ş?½    ,   scripts/moteur/memoire_navigateur.gd.remap   R3    <       *• C(‰ù'F\¨Û†    (   scripts/moteur/memoire_navigateur.gdc    f    §      •Î½ŠÜ­”Z1Y[ebz        scripts/moteur/pieces.gd.remap  S3    0       ­+Pîg&ñ·0ªu       scripts/moteur/pieces.gdc   Ğ"    I      ë‚ó©xJû$•XVw)½Ï        scripts/moteur/rappels.gd.remap PS3    1       ‘gx!·hÄø)ëÌ‚_       scripts/moteur/rappels.gdc  P"    t	      ×1(qZMÀaêjêR    (   scripts/moteur/rendu_classroom.gd.remap 0P3    9       &†~:iÙÃµüæ-‚ğ    $   scripts/moteur/rendu_classroom.gdc  0‡     v      lkŸâ¬Æ\…3Î ¢U    $   scripts/moteur/reponses.gd.remap    0R3    2       ®†Y8ŸGë1äº-œ@T       scripts/moteur/reponses.gdc Ğh!    ¦\      YëÅ'3MíÇ¸Óo•üF    ,   scripts/moteur/sauvegarde_compte.gd.remap   ğQ3    ;       6ÙoI[³»kL}[ü ¤-    (   scripts/moteur/sauvegarde_compte.gdc    @"    ^8      üpøggwmê:ÄuµÑ        scripts/moteur/videos.gd.remap  pR3    0       îµø¯Aém`è 8uŸæ       scripts/moteur/videos.gdc   €Å!    T      ¡ìùºùUJ&çH%9€H¸    

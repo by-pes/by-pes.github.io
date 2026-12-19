@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '5135a316|ur-6ad0f608aabf';
+const CACHE_VERSION = '5135a316|ur-fcd5a906b030';
 /** @type {string} */
 const CACHE_PREFIX = 'Village des math-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
@@ -17,7 +17,7 @@ const ENSURE_CROSSORIGIN_ISOLATION_HEADERS = false;
 const CACHED_FILES = ["index.html","index.js","index.offline.html","index.icon.png","index.apple-touch-icon.png","index.audio.worklet.js","index.audio.position.worklet.js"];
 // Files that we might not want the user to preload, and will only be cached on first load.
 /** @type {string[]} */
-const CACHEABLE_FILES = ["index.wasm","index.pck","village-ur-1-882d2f0fd08d.bin","village-ur-2-c87ea56ffbe9.bin","ma-theorie-ur.svg","village-ur-3-e7b2a1167d55.bin","village-ur-4-51d4733f57d9.bin","village-ur-5-07974312d590.bin"];
+const CACHEABLE_FILES = ["index.wasm","index.pck","village-ur-1-882d2f0fd08d.bin","village-ur-2-c87ea56ffbe9.bin","ma-theorie-ur.svg","village-ur-3-e7b2a1167d55.bin","village-ur-4-51d4733f57d9.bin","village-ur-5-07974312d590.bin","village-ur-6-cc7f518a2158.bin"];
 const FULL_CACHE = CACHED_FILES.concat(CACHEABLE_FILES);
 
 self.addEventListener('install', (event) => {
